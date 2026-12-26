@@ -195,3 +195,8 @@ pl_enformer_sar    | mixed21.vcf | --no_stats --plugin Enformer,file=plugins/enf
 pl_enformer_sad0   | mixed21.vcf | --no_stats --plugin Enformer,file=plugins/enformer.vcf.gz,SAD=0
 pl_enformer_cache  | mixed21.vcf | --no_stats --plugin Enformer,file=plugins/enformer.vcf.gz,cache_size=2
 pl_enformer_pos    | mixed21.vcf | --no_stats --plugin Enformer,plugins/enformer.vcf.gz
+pl_satmut          | mixed21.vcf | --no_stats --plugin satMutMPRA,file=plugins/satmutmpra.tsv.gz
+pl_satmut_cols     | mixed21.vcf | --no_stats --plugin satMutMPRA,file=plugins/satmutmpra.tsv.gz,cols=Element:DNA::RNA,incl_repl=1,pvalue=0.001
+pl_satmut_all      | mixed21.vcf | --no_stats --vcf --plugin satMutMPRA,file=plugins/satmutmpra.tsv.gz,cols=ALL
+pl_satmut_json     | mixed21.vcf | --no_stats --json --plugin satMutMPRA,file=plugins/satmutmpra.tsv.gz,cols=Value:Element:Tags
+pl_satmut_bad      | mixed21.vcf | --no_stats --plugin satMutMPRA,file=plugins/satmutmpra.tsv.gz,cols=nope

@@ -25,6 +25,8 @@ pub enum V {
     H(Vec<(String, V)>),
     /// undef (a plugin result without a value)
     Undef,
+    /// A list of nested values (plugin results in JSON output).
+    A(Vec<V>),
 }
 
 impl V {
@@ -37,6 +39,7 @@ impl V {
             V::S(s) | V::Raw(s) => s.clone(),
             V::L(l) => l.join(sep),
             V::H(_) => "HASH".into(),
+            V::A(l) => l.iter().map(|x| if matches!(x, V::H(_)) { "HASH".into() } else { x.join(sep) }).collect::<Vec<_>>().join(sep),
             V::Undef => String::new(),
         }
     }
@@ -2118,6 +2121,7 @@ fn v_to_j(v: &V) -> J {
         V::Raw(r) => J::Raw(r.clone()),
         V::H(h) => J::O(h.iter().map(|(k, v)| (k.clone(), v_to_j(v))).collect()),
         V::Undef => J::Null,
+        V::A(l) => J::A(l.iter().map(v_to_j).collect()),
     }
 }
 

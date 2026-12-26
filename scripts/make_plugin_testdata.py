@@ -520,4 +520,22 @@ with open(p, "w") as fh:
         fh.write("chr21\t%d\t.\t%s\t%s\t.\t.\t%s\n" % (pos, r, a, info))
 bgzip_tabix(p, "-p", "vcf")
 
+# satMutMPRA: one row per tested substitution
+p = os.path.join(out, "satmutmpra.tsv")
+with open(p, "w") as fh:
+    fh.write("#Chromosome\tstart\tend\tRef\tAlt\tTags\tDNA\tRNA\tValue\tP-Value\tElement\n")
+    rows = []
+    for pos, r, a in sites:
+        if len(r) != 1 or len(a) != 1 or rnd.random() < 0.4:
+            continue
+        for _ in range(rnd.randint(1, 3)):
+            el = rnd.choice(["LDLR", "LDLR.2", "SORT1", "TERT-GBM", "F9"])
+            pval = rnd.choice(["1e-7", "0.00002", "3e-6", "0.5"])
+            rows.append((pos, pos, r, rnd.choice([a, a, "N"]), rnd.randint(1, 50), rnd.randint(1, 900), rnd.randint(1, 900), "%.2f" % rnd.uniform(-2, 2), pval, el))
+        # (no duplicate rows: VEP's de-duplication joins the values of a
+        # hash, so whether it removes one depends on Perl's hash order)
+    for row in sorted(set(rows)):
+        fh.write("21\t%d\t%d\t%s\t%s\t%d\t%d\t%d\t%s\t%s\t%s\n" % row)
+bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "3")
+
 print("plugin test data in", out)

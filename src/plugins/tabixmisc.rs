@@ -13,6 +13,7 @@ pub fn registry() -> Vec<(&'static str, super::Ctor)> {
         ("Geno2MP", geno2mp),
         ("PON_P2", pon_p2),
         ("Enformer", enformer),
+        ("satMutMPRA", sat_mut_mpra),
     ]
 }
 
@@ -25,12 +26,18 @@ pub fn perl_split_tab(l: &str) -> Vec<String> {
     v
 }
 
-/// The last line `tabix -h FILE 1:1-1` prints.
-pub fn last_header_line(f: &TabixFile) -> String {
+/// The last line `tabix -h FILE 1:1-1` prints, '#' included.
+pub fn raw_last_header_line(f: &TabixFile) -> String {
     let mut last = f.header.last().cloned().unwrap_or_default();
     if let Some(l) = f.query_exact("1", 1, 1).pop() {
         last = l;
     }
+    last
+}
+
+/// The last line `tabix -h FILE 1:1-1` prints, without a leading '#'.
+pub fn last_header_line(f: &TabixFile) -> String {
+    let last = raw_last_header_line(f);
     last.strip_prefix('#').map(String::from).unwrap_or(last)
 }
 
@@ -742,5 +749,155 @@ impl Plugin for Enformer {
             }
         }
         Out::none()
+    }
+}
+
+// ------------------------------------------------------------ satMutMPRA
+
+const MPRA_REPL: [&str; 8] = ["LDLR.2", "SORT1.2", "SORT1-flip", "PKLR-48h", "ZRSh-13h2", "TERT-GAa", "TERT-GBM", "TERT-GSc"];
+
+struct SatMutMpra {
+    src: TabixSource<MapRec>,
+    headers: Vec<String>,
+    /// selected columns, in output order
+    fields: Vec<String>,
+    pvalue: f64,
+    incl_repl: bool,
+    sep: &'static str,
+    json: bool,
+}
+
+fn sat_mut_mpra(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let h = params_to_hash(&params)?;
+    let file = h.get("file").cloned().unwrap_or_default();
+    let src = TabixSource::open(&[file.clone()])?.no_expand();
+    let vcf = cfg.s("output_format") == Some("vcf") || cfg.on("vcf");
+    let json = cfg.s("output_format") == Some("json") || cfg.on("json");
+    let headers: Vec<String> = raw_last_header_line(&src.files[0]).split_whitespace().map(String::from).collect();
+    if headers.is_empty() {
+        return Err(format!("ERROR: Could not read headers from {file}\n"));
+    }
+    let mut cols: Vec<(String, usize)> = Vec::new();
+    let set = |cols: &mut Vec<(String, usize)>, k: &str, i: usize| match cols.iter_mut().find(|(x, _)| x == k) {
+        Some(e) => e.1 = i,
+        None => cols.push((k.to_string(), i)),
+    };
+    match h.get("cols").filter(|c| crate::perl::truthy(Some(c))) {
+        Some(c) => {
+            let mut i = 0usize;
+            for col in c.split(':') {
+                if col.is_empty() {
+                    continue;
+                }
+                if col == "ALL" {
+                    cols.clear();
+                    for hd in &headers {
+                        set(&mut cols, hd, i);
+                        i += 1;
+                    }
+                    break;
+                }
+                if !headers.iter().any(|x| x == col) {
+                    return Err(format!("ERROR: Column {col} not found in header for file {file}. Available columns are:\n{}\n", headers.join(",")));
+                }
+                set(&mut cols, col, i);
+                i += 1;
+            }
+        }
+        None => {
+            for (k, i) in [("Value", 1), ("P-Value", 2), ("Element", 3)] {
+                set(&mut cols, k, i);
+            }
+        }
+    }
+    cols.sort_by_key(|(_, i)| *i);
+    let pvalue = h.get("pvalue").map(|v| crate::perl::num(v)).unwrap_or(0.00001);
+    let incl_repl = h.get("incl_repl").is_some_and(|v| crate::perl::truthy(Some(v)));
+    Ok(Box::new(SatMutMpra {
+        src,
+        headers,
+        fields: cols.into_iter().map(|(k, _)| k).collect(),
+        pvalue,
+        incl_repl,
+        sep: if vcf { "+" } else { "|" },
+        json,
+    }))
+}
+
+impl Plugin for SatMutMpra {
+    fn name(&self) -> &str {
+        "satMutMPRA"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        vec![("satMutMPRA".into(), format!("satMutMPRA data for variation in 21 regulatory features. Format: {}", self.fields.join(self.sep)))]
+    }
+    fn feature_types(&self) -> Vec<&'static str> {
+        vec!["Feature", "Intergenic"]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let vf = p.vf;
+        let r = vf.ref_allele();
+        let alts = p.alt_alleles();
+        let (mut s, mut e) = (vf.start, vf.end);
+        if s > e {
+            std::mem::swap(&mut s, &mut e);
+        }
+        let headers = self.headers.clone();
+        let parse = move |l: &str, _: &TabixFile| -> Option<MapRec> {
+            let v: Vec<&str> = l.split('\t').collect();
+            let mut vals: Vec<(String, Option<String>)> = Vec::new();
+            for (i, hd) in headers.iter().enumerate() {
+                let x = v.get(i).map(|x| x.to_string());
+                match vals.iter_mut().find(|(k, _)| k == hd) {
+                    Some(e) => e.1 = x,
+                    None => vals.push((hd.clone(), x)),
+                }
+            }
+            // BaseVepTabixPlugin's default get_start/get_end read the
+            // 'start'/'end' keys
+            let num = |k: &str| vals.iter().find(|(x, _)| x == k).and_then(|(_, v)| v.as_deref()).map(|v| crate::perl::num(v) as i64).unwrap_or(0);
+            Some(MapRec { start: num("start"), end: num("end"), vals })
+        };
+        let data = match self.src.get_data(&vf.chr, s, e, None, &parse) {
+            Ok(d) => d,
+            Err(e) => return Out::Die(e),
+        };
+        let mut seen: std::collections::HashSet<Vec<Option<String>>> = Default::default();
+        let (mut res_h, mut res_s) = (Vec::new(), Vec::new());
+        for d in data {
+            let get = |k: &str| d.vals.iter().find(|(x, _)| x == k).and_then(|(_, v)| v.clone());
+            if crate::perl::num(&get("P-Value").unwrap_or_default()) >= self.pvalue {
+                continue;
+            }
+            if get("Ref").as_deref().unwrap_or("") != r || !alts.iter().any(|a| Some(a.as_str()) == get("Alt").as_deref()) {
+                continue;
+            }
+            if !self.incl_repl && MPRA_REPL.contains(&get("Element").unwrap_or_default().as_str()) {
+                continue;
+            }
+            let sel: Vec<(String, Option<String>)> = d.vals.iter().filter(|(k, _)| self.fields.contains(k)).cloned().collect();
+            // VEP keys this on `join(",", values %tmp_return)`, which only
+            // catches a repeat when Perl happens to order both hashes alike;
+            // repeats are always removed here.
+            if !seen.insert(sel.iter().map(|(_, v)| v.clone()).collect()) {
+                continue;
+            }
+            res_s.push(
+                self.fields
+                    .iter()
+                    .map(|f| sel.iter().find(|(k, _)| k == f).and_then(|(_, v)| v.clone()).unwrap_or_default())
+                    .collect::<Vec<_>>()
+                    .join(self.sep),
+            );
+            res_h.push(V::H(sel.into_iter().map(|(k, v)| (k, pv(v.as_deref()))).collect()));
+        }
+        if res_s.is_empty() {
+            return Out::none();
+        }
+        if self.json {
+            Out::Fields(vec![("satMutMPRA".into(), V::A(res_h))])
+        } else {
+            Out::Fields(vec![("satMutMPRA".into(), V::L(res_s))])
+        }
     }
 }
