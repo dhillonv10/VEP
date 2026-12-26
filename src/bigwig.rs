@@ -1,0 +1,227 @@
+//! A bigWig reader (UCSC bbi format): chromosome B+ tree, R-tree index and
+//! zlib-compressed data blocks. Interval queries follow kent's
+//! bigWigIntervalQuery, which clips intervals to the query range.
+
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+
+const BIGWIG_MAGIC: u32 = 0x888F_FC26;
+const BPT_MAGIC: u32 = 0x78CA_8C91;
+const CIRTREE_MAGIC: u32 = 0x2468_ACE0;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Interval {
+    /// 0-based start
+    pub start: u32,
+    /// exclusive end
+    pub end: u32,
+    pub value: f32,
+}
+
+pub struct BigWig {
+    f: File,
+    swap: bool,
+    uncompress_buf_size: u32,
+    index_offset: u64,
+    /// (name, id, size)
+    pub chroms: Vec<(String, u32, u32)>,
+}
+
+fn rd<const N: usize>(f: &mut File) -> std::io::Result<[u8; N]> {
+    let mut b = [0u8; N];
+    f.read_exact(&mut b)?;
+    Ok(b)
+}
+
+impl BigWig {
+    pub fn open(path: &Path) -> Result<BigWig, String> {
+        let mut f = File::open(path).map_err(|e| format!("ERROR: Failed to open {}: {e}", path.display()))?;
+        let err = |e: std::io::Error| format!("ERROR: Failed to open {}: {e}", path.display());
+        let m = rd::<4>(&mut f).map_err(err)?;
+        let swap = if u32::from_le_bytes(m) == BIGWIG_MAGIC {
+            false
+        } else if u32::from_be_bytes(m) == BIGWIG_MAGIC {
+            true
+        } else {
+            return Err(format!("ERROR: Failed to open {}\n", path.display()));
+        };
+        let mut bw = BigWig { f, swap, uncompress_buf_size: 0, index_offset: 0, chroms: vec![] };
+        bw.f.seek(SeekFrom::Start(8)).map_err(err)?;
+        let chrom_tree = bw.u64().map_err(err)?;
+        let _full_data = bw.u64().map_err(err)?;
+        bw.index_offset = bw.u64().map_err(err)?;
+        bw.f.seek(SeekFrom::Start(52)).map_err(err)?;
+        bw.uncompress_buf_size = bw.u32().map_err(err)?;
+        bw.read_chroms(chrom_tree).map_err(err)?;
+        Ok(bw)
+    }
+
+    fn u16(&mut self) -> std::io::Result<u16> {
+        let b = rd::<2>(&mut self.f)?;
+        Ok(if self.swap { u16::from_be_bytes(b) } else { u16::from_le_bytes(b) })
+    }
+    fn u32(&mut self) -> std::io::Result<u32> {
+        let b = rd::<4>(&mut self.f)?;
+        Ok(if self.swap { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) })
+    }
+    fn u64(&mut self) -> std::io::Result<u64> {
+        let b = rd::<8>(&mut self.f)?;
+        Ok(if self.swap { u64::from_be_bytes(b) } else { u64::from_le_bytes(b) })
+    }
+
+    fn read_chroms(&mut self, off: u64) -> std::io::Result<()> {
+        self.f.seek(SeekFrom::Start(off))?;
+        if self.u32()? != BPT_MAGIC {
+            return Err(std::io::Error::other("bad chromosome tree"));
+        }
+        let _block = self.u32()?;
+        let key_size = self.u32()? as usize;
+        let _val_size = self.u32()?;
+        let _items = self.u64()?;
+        let _res = self.u64()?;
+        let root = self.f.stream_position()?;
+        self.read_bpt_node(root, key_size)
+    }
+
+    fn read_bpt_node(&mut self, off: u64, key_size: usize) -> std::io::Result<()> {
+        self.f.seek(SeekFrom::Start(off))?;
+        let hdr = rd::<2>(&mut self.f)?;
+        let is_leaf = hdr[0] != 0;
+        let n = self.u16()?;
+        let mut children = Vec::new();
+        for _ in 0..n {
+            let mut key = vec![0u8; key_size];
+            self.f.read_exact(&mut key)?;
+            if is_leaf {
+                let id = self.u32()?;
+                let size = self.u32()?;
+                let end = key.iter().position(|&c| c == 0).unwrap_or(key.len());
+                self.chroms.push((String::from_utf8_lossy(&key[..end]).into_owned(), id, size));
+            } else {
+                children.push(self.u64()?);
+            }
+        }
+        for c in children {
+            self.read_bpt_node(c, key_size)?;
+        }
+        Ok(())
+    }
+
+    /// Leaf blocks (offset, size) of the R-tree overlapping chrom:[start, end).
+    fn blocks(&mut self, id: u32, start: u32, end: u32) -> std::io::Result<Vec<(u64, u64)>> {
+        self.f.seek(SeekFrom::Start(self.index_offset))?;
+        if self.u32()? != CIRTREE_MAGIC {
+            return Err(std::io::Error::other("bad R-tree index"));
+        }
+        let mut out = Vec::new();
+        self.rtree_node(self.index_offset + 48, id, start, end, &mut out)?;
+        Ok(out)
+    }
+
+    fn rtree_node(&mut self, off: u64, id: u32, start: u32, end: u32, out: &mut Vec<(u64, u64)>) -> std::io::Result<()> {
+        self.f.seek(SeekFrom::Start(off))?;
+        let hdr = rd::<2>(&mut self.f)?;
+        let is_leaf = hdr[0] != 0;
+        let n = self.u16()?;
+        let mut children = Vec::new();
+        for _ in 0..n {
+            let sc = self.u32()?;
+            let sb = self.u32()?;
+            let ec = self.u32()?;
+            let eb = self.u32()?;
+            let o = self.u64()?;
+            let size = if is_leaf { self.u64()? } else { 0 };
+            // cirTreeOverlaps: (qChrom, qStart) < (eChrom, eBase) && (qChrom, qEnd) > (sChrom, sBase)
+            let overlaps = (id, start) < (ec, eb) && (id, end) > (sc, sb);
+            if overlaps {
+                if is_leaf {
+                    out.push((o, size));
+                } else {
+                    children.push(o);
+                }
+            }
+        }
+        for c in children {
+            self.rtree_node(c, id, start, end, out)?;
+        }
+        Ok(())
+    }
+
+    /// bigWigIntervalQuery(chrom, start, end), 0-based half-open.
+    pub fn query(&mut self, chrom: &str, start: u32, end: u32) -> Result<Vec<Interval>, String> {
+        let Some(&(_, id, _)) = self.chroms.iter().find(|(n, _, _)| n == chrom) else { return Ok(vec![]) };
+        let blocks = self.blocks(id, start, end).map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for (off, size) in blocks {
+            self.f.seek(SeekFrom::Start(off)).map_err(|e| e.to_string())?;
+            let mut raw = vec![0u8; size as usize];
+            self.f.read_exact(&mut raw).map_err(|e| e.to_string())?;
+            let data = if self.uncompress_buf_size > 0 {
+                let mut d = Vec::with_capacity(self.uncompress_buf_size as usize);
+                flate2::read::ZlibDecoder::new(&raw[..]).read_to_end(&mut d).map_err(|e| e.to_string())?;
+                d
+            } else {
+                raw
+            };
+            self.parse_block(&data, id, start, end, &mut out);
+        }
+        Ok(out)
+    }
+
+    fn parse_block(&self, d: &[u8], id: u32, qs: u32, qe: u32, out: &mut Vec<Interval>) {
+        let u32_at = |p: usize| -> u32 {
+            let b: [u8; 4] = d[p..p + 4].try_into().unwrap();
+            if self.swap { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) }
+        };
+        let f32_at = |p: usize| f32::from_bits(u32_at(p));
+        if d.len() < 24 {
+            return;
+        }
+        let chrom = u32_at(0);
+        let chrom_start = u32_at(4);
+        let step = u32_at(12);
+        let span = u32_at(16);
+        let typ = d[20];
+        let count = if self.swap { u16::from_be_bytes([d[22], d[23]]) } else { u16::from_le_bytes([d[22], d[23]]) } as usize;
+        if chrom != id {
+            return;
+        }
+        let mut push = |s: u32, e: u32, v: f32| {
+            let s = s.max(qs);
+            let e = e.min(qe);
+            if s < e {
+                out.push(Interval { start: s, end: e, value: v });
+            }
+        };
+        let mut p = 24;
+        for i in 0..count {
+            match typ {
+                1 => {
+                    if p + 12 > d.len() {
+                        break;
+                    }
+                    push(u32_at(p), u32_at(p + 4), f32_at(p + 8));
+                    p += 12;
+                }
+                2 => {
+                    if p + 8 > d.len() {
+                        break;
+                    }
+                    let s = u32_at(p);
+                    push(s, s + span, f32_at(p + 4));
+                    p += 8;
+                }
+                3 => {
+                    if p + 4 > d.len() {
+                        break;
+                    }
+                    let s = chrom_start + i as u32 * step;
+                    push(s, s + span, f32_at(p));
+                    p += 4;
+                }
+                _ => break,
+            }
+        }
+    }
+}

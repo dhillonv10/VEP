@@ -73,7 +73,7 @@ impl Index {
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let b = &raw[..];
         let mut p = 4;
-        let (min_shift, depth, conf, names, is_csi);
+        let (min_shift, depth, conf, names, is_csi, n_ref);
         if b.starts_with(b"CSI\x01") {
             min_shift = rd_i32(b, &mut p)? as u32;
             depth = rd_i32(b, &mut p)? as u32;
@@ -85,8 +85,9 @@ impl Index {
             conf = c;
             names = n;
             is_csi = true;
+            n_ref = rd_i32(b, &mut p)? as usize;
         } else if b.starts_with(b"TBI\x01") {
-            let _n_ref = rd_i32(b, &mut p)?;
+            n_ref = rd_i32(b, &mut p)? as usize;
             let (c, n) = parse_conf(b, &mut p)?;
             conf = c;
             names = n;
@@ -96,7 +97,6 @@ impl Index {
         } else {
             return Err(format!("{}: not a tabix/CSI index", path.display()));
         }
-        let n_ref = rd_i32(b, &mut p)? as usize;
         let mut refs = Vec::with_capacity(n_ref);
         for _ in 0..n_ref {
             let mut r = RefIdx::default();

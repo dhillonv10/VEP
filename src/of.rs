@@ -974,7 +974,92 @@ pub fn vf_hash(vf: &Vf, oc: &OutCfg) -> Hash {
     if vf.check_ref_failed {
         h.insert("CHECK_REF".into(), V::s("failed"));
     }
+    if oc.fmt != OutFmt::Json {
+        if let Some(c) = &vf.custom {
+            for (name, recs) in &c.recs {
+                add_custom_to_hash(&mut h, name, recs.iter().filter(|r| r.allele.is_none()), c.stats_of(name));
+            }
+        }
+    }
     h
+}
+
+/// OutputFactory::_add_custom_annotations_to_hash
+fn add_custom_to_hash<'a>(
+    h: &mut Hash,
+    name: &str,
+    recs: impl Iterator<Item = &'a crate::custom::CustomRec>,
+    stats: Option<&Vec<(String, f64, String)>>,
+) {
+    use crate::custom::FieldVal;
+    let push = |h: &mut Hash, k: String, v: String| match h.get_mut(&k) {
+        Some(V::L(l)) => l.push(v),
+        _ => {
+            h.insert(k, V::L(vec![v]));
+        }
+    };
+    for r in recs {
+        push(h, name.to_string(), r.name.clone());
+        for (f, v) in &r.fields {
+            let v = match v {
+                FieldVal::Undef => String::new(),
+                FieldVal::S(s) => s.clone(),
+                FieldVal::L(l) => l.join(";"),
+            };
+            push(h, format!("{name}_{f}"), v);
+        }
+    }
+    for (k, _, v) in stats.into_iter().flatten() {
+        h.insert(format!("{name}_{k}"), V::S(v.clone()));
+    }
+}
+
+/// The JSON custom_annotations object (JSON::get_all_output_hashes_by_VariationFeature).
+fn json_custom(c: &crate::custom::CustomAnn) -> J {
+    use crate::custom::FieldVal;
+    let mut o: BTreeMap<String, J> = BTreeMap::new();
+    for (name, recs) in &c.recs {
+        let mut list = Vec::new();
+        for r in recs {
+            let mut m: BTreeMap<String, J> = BTreeMap::new();
+            m.insert("name".into(), J::S(r.name.clone()));
+            if let Some(a) = &r.allele {
+                m.insert("allele".into(), J::S(a.clone()));
+            }
+            if let Some(sc) = &r.score {
+                m.insert("score".into(), sc.clone().map(J::S).unwrap_or(J::Null));
+            }
+            if !r.fields.is_empty() {
+                let mut f: BTreeMap<String, J> = BTreeMap::new();
+                for (k, v) in &r.fields {
+                    f.insert(
+                        k.clone(),
+                        match v {
+                            FieldVal::Undef => J::Null,
+                            FieldVal::S(s) => J::S(s.clone()),
+                            FieldVal::L(l) => J::A(l.iter().map(|x| J::S(x.clone())).collect()),
+                        },
+                    );
+                }
+                m.insert("fields".into(), J::O(f));
+            }
+            list.push(J::O(m));
+        }
+        o.insert(name.clone(), J::A(list));
+    }
+    for (name, st) in &c.stats {
+        let mut m: BTreeMap<String, J> = BTreeMap::new();
+        for (k, _, v) in st {
+            m.insert(k.clone(), J::S(v.clone()));
+        }
+        match o.get_mut(name) {
+            Some(J::A(l)) => l.insert(0, J::O(m)),
+            _ => {
+                o.insert(name.clone(), J::A(vec![J::O(m)]));
+            }
+        }
+    }
+    J::O(o)
 }
 
 fn term(c: &Csq, terms: &str) -> String {
@@ -1046,6 +1131,11 @@ pub fn vfoa_hash(
         }
     }
     if oc.fmt != OutFmt::Json {
+        if let Some(c) = &vf.custom {
+            for (name, recs) in &c.recs {
+                add_custom_to_hash(&mut h, name, recs.iter().filter(|r| r.allele.as_deref() == Some(allele.as_str())), None);
+            }
+        }
         if let Some(ex) = &vf.existing {
             add_colocated_variant_info(&mut h, ex, oc, &allele);
             let unshifted = a.shift.as_ref().map(|_| a.allele.clone());
@@ -2060,6 +2150,9 @@ pub fn json_record(vf: &Vf, hashes: Vec<Hash>, vfh: &Hash, oc: &OutCfg) -> J {
                 m.insert(from.to_string(), v);
             }
         }
+    }
+    if let Some(c) = vf.custom.as_ref().filter(|c| !c.is_empty()) {
+        m.insert("custom_annotations".into(), json_custom(c));
     }
     if let Some(ex) = &vf.existing {
         let alts: Vec<String> = match m.get("allele_string") {

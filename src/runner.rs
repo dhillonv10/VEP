@@ -32,6 +32,10 @@ pub struct SourceInfo {
     pub file: String,
     pub format: String,
     pub typ: String,
+    pub fields: Vec<String>,
+    pub summary_stats: Vec<String>,
+    pub field_descriptions: HashMap<String, String>,
+    pub reciprocal: bool,
 }
 
 /// BaseVEP::warning_msg: de-duplicated, written to the warnings file and STDERR.
@@ -323,6 +327,48 @@ pub struct Runner {
     mate_seq: Option<(String, Arc<Vec<u8>>)>,
     cache: Option<CacheState>,
     variation: Option<crate::colocated::VariationCache>,
+    customs: Vec<crate::custom::CustomSource>,
+}
+
+/// OutputFactory::get_custom_headers
+fn custom_headers(sources: &[SourceInfo]) -> Vec<(String, String)> {
+    let mut h: Vec<(String, String)> = Vec::new();
+    let add = |h: &mut Vec<(String, String)>, id: String, desc: String, masked: &str| match h.iter_mut().find(|(n, _)| *n == id) {
+        Some((_, d)) => {
+            d.push(',');
+            d.push_str(masked);
+        }
+        None => h.push((id, desc)),
+    };
+    for s in sources {
+        let masked = crate::custom::masked(&s.file);
+        add(&mut h, s.short_name.clone(), masked.clone(), &masked);
+        for f in &s.fields {
+            let id = format!("{}_{}", s.short_name, f);
+            let desc = if f == "PC" {
+                let def = if s.reciprocal {
+                    "Percentage of minimum reciprocal overlap between input variant and reference variant"
+                } else {
+                    "Percentage of input variant covered by reference variant"
+                };
+                format!("{def} from {masked}")
+            } else {
+                let base = s.field_descriptions.get(f).cloned().unwrap_or_else(|| {
+                    let mut c = f.chars();
+                    match c.next() {
+                        Some(x) => x.to_uppercase().collect::<String>() + c.as_str(),
+                        None => String::new(),
+                    }
+                });
+                format!("{base}. {f} field from {masked}")
+            };
+            add(&mut h, id, desc, &masked);
+        }
+        for st in &s.summary_stats {
+            add(&mut h, format!("{}_{}", s.short_name, st), format!("{st} data from {masked}"), &masked);
+        }
+    }
+    h
 }
 
 /// The resident part of a VEP cache.
@@ -515,6 +561,7 @@ impl Runner {
         let compat = cfg.on("gff_vep_compat");
         // annotation sources
         let mut sources = Vec::new();
+        let mut customs: Vec<crate::custom::CustomSource> = Vec::new();
         let mut all_trs: Vec<Transcript> = Vec::new();
         let mut valid_chroms = HashSet::new();
         for c in cfg.list("custom") {
@@ -541,13 +588,34 @@ impl Runner {
                     }
                     valid_chroms.extend(st.seqnames.iter().cloned());
                     all_trs.extend(trs);
-                    sources.push(SourceInfo { short_name: spec.short_name.clone(), file: spec.file.clone(), format: spec.format.clone(), typ: spec.typ.clone() });
+                    sources.push(SourceInfo {
+                        short_name: spec.short_name.clone(),
+                        file: spec.file.clone(),
+                        format: spec.format.clone(),
+                        typ: spec.typ.clone(),
+                        fields: spec.fields.clone(),
+                        summary_stats: spec.summary_stats.clone(),
+                        field_descriptions: HashMap::new(),
+                        reciprocal: spec.reciprocal,
+                    });
                 }
-                "vcf" | "bed" | "bigwig" | "bw" | "gff3" => {
-                    return Err(format!(
-                        "ERROR: --custom format '{}' is not available in this build yet (only gff/gtf annotation sources)",
-                        spec.format
-                    ));
+                "vcf" | "bed" | "bigwig" => {
+                    let syn: HashMap<String, Vec<String>> = match cfg.s("synonyms") {
+                        Some(f) => read_synonyms(f)?.into_iter().map(|(k, v)| (k, v.into_iter().collect())).collect(),
+                        None => HashMap::new(),
+                    };
+                    let src = crate::custom::CustomSource::open(spec.clone(), cfg.on("custom_multi_allelic"), syn)?;
+                    sources.push(SourceInfo {
+                        short_name: spec.short_name.clone(),
+                        file: spec.file.clone(),
+                        format: spec.format.clone(),
+                        typ: spec.typ.clone(),
+                        fields: spec.fields.clone(),
+                        summary_stats: spec.summary_stats.clone(),
+                        field_descriptions: src.field_descriptions.clone(),
+                        reciprocal: spec.reciprocal,
+                    });
+                    customs.push(src);
                 }
                 f => return Err(format!("ERROR: Unknown or unsupported format {f}")),
             }
@@ -609,24 +677,7 @@ impl Runner {
             Some(f) => read_synonyms(f)?,
             None => HashMap::new(),
         };
-        let custom_headers: Vec<(String, String)> = {
-            let mut h: Vec<(String, String)> = Vec::new();
-            for s in &sources {
-                let masked = if s.file.contains('/') {
-                    format!("[PATH]/{}", Path::new(&s.file).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default())
-                } else {
-                    s.file.clone()
-                };
-                match h.iter_mut().find(|(n, _)| *n == s.short_name) {
-                    Some((_, d)) => {
-                        d.push(',');
-                        d.push_str(&masked);
-                    }
-                    None => h.push((s.short_name.clone(), masked)),
-                }
-            }
-            h
-        };
+        let custom_headers = custom_headers(&sources);
         let threads = cfg
             .int("fork")
             .or(cfg.int("threads"))
@@ -652,6 +703,7 @@ impl Runner {
             mate_seq: None,
             cache,
             variation,
+            customs,
         })
     }
 
@@ -1299,6 +1351,9 @@ impl Runner {
     fn process_buffer(&mut self, vfs: Vec<Vf>, out: &mut Box<dyn Write>) -> Result<(), String> {
         let (mut vfs, rejoin) = if self.oc.minimal { self.split_variants(vfs) } else { (vfs, false) };
         self.load_cache_regions(&vfs)?;
+        for c in self.customs.iter_mut() {
+            c.annotate(&mut vfs)?;
+        }
         if self.variation.is_some() {
             for vf in vfs.iter_mut().filter(|v| !v.is_sv()) {
                 let key = self.chrom_key(&vf.chr).unwrap_or_else(|| vf.chr.clone());

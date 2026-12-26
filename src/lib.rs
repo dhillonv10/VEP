@@ -2,7 +2,9 @@
 
 pub mod annotation;
 pub mod cache;
+pub mod bigwig;
 pub mod colocated;
+pub mod custom;
 pub mod config;
 pub mod constants;
 pub mod effects;

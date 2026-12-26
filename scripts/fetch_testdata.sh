@@ -28,3 +28,10 @@ if [ ! -f yeast_syn.vcf ]; then
 fi
 cd ..
 echo "yeast cache ready in $(pwd)/yeast"
+
+# --custom sources (synthetic VCF, ClinVar subset, BED, bigWig); needs bgzip,
+# tabix and the pyBigWig module
+cd "$(dirname "$0")/../testdata" 2>/dev/null || true
+if [ ! -f custom/score.bw ]; then
+  python3 "$(dirname "$0")/make_custom_testdata.py" .
+fi

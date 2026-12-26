@@ -57,3 +57,31 @@ cy_json            | yeast/yeast_syn.vcf | --no_stats --json --everything | yeas
 cy_tab             | yeast/yeast_syn.vcf | --no_stats --tab --everything --total_length | yeast
 cy_nofasta         | yeast/yeast_syn.vcf | --no_stats --symbol --protein --sift b | yeast_nofa
 cy_stats           | yeast/yeast_syn.vcf | --stats_text --stats_file STATSFILE --symbol --sift b | yeast
+# --custom annotation sources (testdata/custom, scripts/make_custom_testdata.py)
+cu_vcf_overlap     | mixed21.vcf | --no_stats --custom file=custom/synth.vcf.gz,short_name=SYN,format=vcf,type=overlap,fields=AF%DP%FLAG%RV%STR%FILTER
+cu_vcf_exact       | mixed21.vcf | --no_stats --custom file=custom/synth.vcf.gz,short_name=SYN,format=vcf,type=exact,fields=AF%DP%FLAG%RV%STR%FILTER
+cu_vcf_exact_vcf   | mixed21.vcf | --no_stats --vcf --custom file=custom/synth.vcf.gz,short_name=SYN,format=vcf,type=exact,fields=AF%RV%FLAG
+cu_vcf_exact_json  | mixed21.vcf | --no_stats --json --custom file=custom/synth.vcf.gz,short_name=SYN,format=vcf,type=exact,fields=AF%RV%FLAG%FILTER
+cu_vcf_overlap_json | mixed21.vcf | --no_stats --json --custom file=custom/synth.vcf.gz,short_name=SYN,format=vcf,type=overlap,fields=AF%DP%STR,summary_stats=min%max%mean%count%sum
+cu_vcf_tab         | mixed21.vcf | --no_stats --tab --symbol --custom file=custom/synth.vcf.gz,short_name=SYN,format=vcf,type=exact,fields=AF%DP%PC
+cu_vcf_multi       | mixed21.vcf | --no_stats --custom_multi_allelic --custom file=custom/synth.vcf.gz,short_name=SYN,format=vcf,type=overlap,fields=AF%RV
+cu_vcf_pc          | mixed21.vcf | --no_stats --custom file=custom/synth.vcf.gz,short_name=SYN,format=vcf,type=overlap,overlap_cutoff=50,reciprocal=1,fields=PC%DP
+cu_vcf_coords      | mixed21.vcf | --no_stats --custom custom/synth.vcf.gz,SYN,vcf,overlap,1,AF,DP
+cu_vcf_chr         | mixed21.vcf | --no_stats --custom file=custom/synth_chr.vcf.gz,short_name=SYNC,format=vcf,type=exact,fields=AF
+cu_vcf_num         | mixed21.vcf | --no_stats --custom file=custom/synth.vcf.gz,short_name=SYN,format=vcf,type=overlap,num_records=1,fields=DP
+cu_vcf_sv          | sv21.vcf | --no_stats --custom file=custom/synth.vcf.gz,short_name=SYN,format=vcf,type=overlap,fields=DP%PC,overlap_cutoff=10
+cu_vcf_sv_same     | sv21.vcf | --no_stats --custom file=custom/synth.vcf.gz,short_name=SYN,format=vcf,type=within,same_type=1,fields=DP
+cu_vcf_sv_dist     | sv21.vcf | --no_stats --custom file=custom/synth.vcf.gz,short_name=SYN,format=vcf,type=overlap,distance=200,reciprocal=1,overlap_cutoff=20,fields=PC
+cu_clinvar         | custom/clinvar_input.vcf | --no_stats --custom file=custom/clinvar21.vcf.gz,short_name=ClinVar,format=vcf,type=exact,coords=0,fields=CLNSIG%CLNREVSTAT%CLNDN
+cu_clinvar_vcf     | custom/clinvar_input.vcf | --no_stats --vcf --custom file=custom/clinvar21.vcf.gz,short_name=ClinVar,format=vcf,type=exact,coords=0,fields=CLNSIG%CLNREVSTAT%CLNDN%ALLELEID
+cu_bed             | mixed21.vcf | --no_stats --custom custom/regions.bed.gz,REG,bed,overlap,0
+cu_bed_stats       | mixed21.vcf | --no_stats --custom file=custom/regions.bed.gz,short_name=REG,format=bed,summary_stats=min%max%mean%count%sum
+cu_bed_within      | mixed21.vcf | --no_stats --custom file=custom/regions.bed.gz,short_name=REG,format=bed,type=within,num_records=3
+cu_bed_surround    | sv21.vcf | --no_stats --custom file=custom/regions.bed.gz,short_name=REG,format=bed,type=surrounding,fields=PC
+cu_bed_exact       | mixed21.vcf | --no_stats --custom file=custom/regions.bed.gz,short_name=REG,format=bed,type=exact,coords=1
+cu_bed3_chr        | mixed21.vcf | --no_stats --custom file=custom/regions3_chr.bed.gz,short_name=B3,format=bed,type=overlap,num_records=all
+cu_bed_json        | mixed21.vcf | --no_stats --json --custom file=custom/regions.bed.gz,short_name=REG,format=bed,summary_stats=max%count
+cu_bed_two         | mixed21.vcf | --no_stats --vcf --custom custom/regions.bed.gz,REG,bed,overlap,0 --custom custom/regions3_chr.bed.gz,REG,bed,overlap,0 --custom file=custom/synth.vcf.gz,short_name=SYN,format=vcf,type=exact,fields=AF
+cu_bw              | mixed21.vcf | --no_stats --custom custom/score.bw,BW,bigwig,exact,0
+cu_bw_overlap      | mixed21.vcf | --no_stats --custom file=custom/score.bw,short_name=BW,format=bigwig,type=overlap,summary_stats=min%max%mean%count%sum
+cu_bw_json         | mixed21.vcf | --no_stats --json --custom file=custom/score.bw,short_name=BW,format=bigwig,type=overlap,coords=1
