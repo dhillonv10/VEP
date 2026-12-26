@@ -589,13 +589,15 @@ impl<'a> Tva<'a> {
     }
 
     fn new_with(tr: &'a Transcript, sq: &'a TrSeqs, vs: i64, ve: i64, ref_vfs: &str, alt_vfs: &str, opts: &Options) -> Tva<'a> {
-        Self::build(tr, sq, vs, ve, ref_vfs, alt_vfs, opts.up + opts.max_shift, opts.down + opts.max_shift)
+        Self::build(tr, sq, vs, ve, ref_vfs, alt_vfs, opts.up + opts.max_shift, opts.down + opts.max_shift, opts.default_starts)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn build(tr: &'a Transcript, sq: &'a TrSeqs, vs: i64, ve: i64, ref_vfs: &str, alt_vfs: &str, up_dist: i64, down_dist: i64) -> Tva<'a> {
-        let mut t = Self::build_bare(tr, sq, vs, ve, ref_vfs, alt_vfs, up_dist, down_dist);
-        if t.pre.within_feature && t.tr.coding.is_some() {
+    fn build(tr: &'a Transcript, sq: &'a TrSeqs, vs: i64, ve: i64, ref_vfs: &str, alt_vfs: &str, up_dist: i64, down_dist: i64, starts1: bool) -> Tva<'a> {
+        let mut t = Self::build_bare(tr, sq, vs, ve, ref_vfs, alt_vfs, up_dist, down_dist, starts1);
+        // RiboseqORFs asks the allele for its codons directly, without the
+        // output's within-feature test
+        if (t.pre.within_feature || starts1) && t.tr.coding.is_some() {
             let c = t.c;
             t.ref_codon = t.codon_for(&c, &t.ref_vfs.clone(), true);
             t.alt_codon = t.codon_for(&c, &t.alt_vfs.clone(), false);
@@ -607,7 +609,10 @@ impl<'a> Tva<'a> {
 
     /// Coordinates, pre-consequence predicates and intron effects only.
     #[allow(clippy::too_many_arguments)]
-    fn build_bare(tr: &'a Transcript, sq: &'a TrSeqs, vs: i64, ve: i64, ref_vfs: &str, alt_vfs: &str, up_dist: i64, down_dist: i64) -> Tva<'a> {
+    /// `starts1`: missing translation, cDNA and CDS starts read as 1, as
+    /// RiboseqORFs sets them before predicting.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_bare(tr: &'a Transcript, sq: &'a TrSeqs, vs: i64, ve: i64, ref_vfs: &str, alt_vfs: &str, up_dist: i64, down_dist: i64, starts1: bool) -> Tva<'a> {
         let mut t = Tva {
             tr,
             sq,
@@ -648,7 +653,12 @@ impl<'a> Tva<'a> {
             sv: None,
             sv_early: false,
         };
-        let (cdna, cds, c) = t.coords_at(0);
+        let (cdna, cds, mut c) = t.coords_at(0);
+        if starts1 {
+            c.tl_s.get_or_insert(1);
+            c.cdna_s.get_or_insert(1);
+            c.cds_s.get_or_insert(1);
+        }
         t.cdna = cdna;
         t.cds = cds;
         t.c = c;
@@ -1518,6 +1528,8 @@ pub struct Options {
     /// Strand the input gave the alleles on. Alleles reach the engine on the
     /// forward strand; VEP's shift_feature_seqs rotates them on this strand.
     pub vf_strand: i64,
+    /// RiboseqORFs: missing translation, cDNA and CDS starts read as 1.
+    pub default_starts: bool,
 }
 
 impl Default for Options {
@@ -1540,6 +1552,7 @@ impl Default for Options {
             down: DOWNSTREAM_DISTANCE,
             max_shift: 0,
             vf_strand: 1,
+            default_starts: false,
         }
     }
 }
@@ -1643,6 +1656,17 @@ pub fn annotate(
     }
     if opts.numbers && pre.exon {
         out.exon = t.numbers(true);
+    }
+    if opts.default_starts {
+        // the TranscriptVariation's own coordinates, codons and peptides
+        out.translation_start = t.c.tl_s;
+        out.translation_end = t.c.tl_e;
+        if let (Some(a), Some(r)) = (t.alt_pep.as_deref().filter(|s| !s.is_empty()), t.ref_pep.as_deref().filter(|s| !s.is_empty())) {
+            out.amino_acids = Some(if r != a { format!("{r}/{a}") } else { a.to_string() });
+        }
+        if let (Some(ad), Some(rd)) = (t.display_codon(t.alt_codon.as_deref(), &t.alt_vfs), t.display_codon(t.ref_codon.as_deref(), &t.ref_vfs)) {
+            out.codons = Some(format!("{rd}/{ad}"));
+        }
     }
     if out.consequences.iter().any(|c| matches!(c, Csq::Upstream | Csq::Downstream)) {
         let d = [vs - tr.start, vs - tr.end, ve - tr.start, ve - tr.end].iter().map(|x| x.abs()).min().unwrap();

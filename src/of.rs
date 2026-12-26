@@ -722,6 +722,7 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
         down: oc.down,
         max_shift: 0,
         vf_strand: vf.strand,
+        default_starts: false,
     };
     let mut opts = opts;
     let want_shift = ((oc.hgvsc || oc.hgvsp || oc.plugins.needs().hgvs) && oc.shift_hgvs) || oc.shift_3prime;
@@ -2049,7 +2050,13 @@ pub fn vf_output_hashes(
             h
         } else {
             let p = crate::plugins::Pctx::new(vf, a, ctx, oc);
-            let feature = if a.tr.is_some() { "Transcript" } else { "Intergenic" };
+            let feature = if a.tr.is_some() {
+                "Transcript"
+            } else if a.reg.is_some() {
+                "RegulatoryFeature"
+            } else {
+                "Intergenic"
+            };
             match oc.plugins.run(&p, h, feature, warn) {
                 Some(h) => h,
                 None => continue,

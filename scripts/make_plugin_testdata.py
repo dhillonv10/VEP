@@ -955,4 +955,200 @@ with open(p, "w") as fh:
         sym = '"SYM%d"' % i if i % 10 == 0 else "SYM%d" % i
         fh.write("LRG_%d\t%s\tNG_%06d.1\tt%d\t%s\t%s\tCCDS%d.1\n" % (i, sym, i, i % 3 + 1, rs, ens, i))
 
+# ----------------------------------------------------- DosageSensitivity
+rows = ["#gene\tpHaplo\tpTriplo"]
+for i, n in enumerate(names):
+    if i % 3 == 0:
+        continue
+    ph = "%.6g" % (rnd.random()) if i % 7 else "0"
+    pt = "\t%.6g" % (rnd.random()) if i % 5 else ""
+    rows.append("%s\t%s%s" % (n, ph, pt))
+p = os.path.join(out, "dosage.tsv")
+with open(p, "w") as fh:
+    fh.write("\n".join(rows) + "\n")
+with gzip.open(p + ".gz", "wt") as fh:
+    fh.write("\n".join(rows) + "\n")
+# bgzipped with the real genes past the first block: PerlIO::gzip reads one member
+with open(p + ".big", "w") as fh:
+    fh.write(rows[0] + "\n")
+    for i in range(6000):
+        fh.write("FILLER%05d\t0.%05d\t0.5\n" % (i, i))
+    fh.write("\n".join(rows[1:]) + "\n")
+subprocess.check_call(["bgzip", "-f", p + ".big"])
+
+# ---------------------------------------------------------------- Condel
+cd = os.path.join(out, "condel_conf")
+os.makedirs(os.path.join(cd, "methdist"), exist_ok=True)
+with open(os.path.join(cd, "condel_SP.conf"), "w") as fh:
+    fh.write("condel.dir='%s'\n" % os.path.abspath(cd))
+    fh.write("cutoff.HumVar.sift='0.05'\ncutoff.HumVar.polyphen='0.5'\nmax.HumVar.sift='1'\nmax.HumVar.polyphen='1'\n")
+for name in ("sift.data", "polyphen.data"):
+    with open(os.path.join(cd, "methdist", name), "w") as fh:
+        for k in range(1001):
+            fh.write("%.3f\t%.3f\t%.3f\n" % (k / 1000, (k * 7 % 1000) / 1000, (k * 13 % 1000) / 1000))
+os.makedirs(os.path.join(out, "condel_bad"), exist_ok=True)
+with open(os.path.join(out, "condel_bad", "condel_SP.conf"), "w") as fh:
+    fh.write("cutoff.HumVar.sift='0.05'\n")
+os.makedirs(os.path.join(out, "condel_noconf"), exist_ok=True)
+
+# ---------------------------------------------------------------- FATHMM
+fd = os.path.join(out, "fathmm")
+os.makedirs(fd, exist_ok=True)
+with open(os.path.join(fd, "python2"), "w") as fh:
+    fh.write('#!/bin/sh\nexec python3 "$@"\n')
+os.chmod(os.path.join(fd, "python2"), 0o755)
+with open(os.path.join(fd, "fathmm.py"), "w") as fh:
+    fh.write("""import sys, zlib
+rows = [l.split() for l in open(sys.argv[1]) if l.strip()]
+with open(sys.argv[2], "w") as o:
+    o.write("#No.\\tMutation\\tProtein ID\\tSubstitution\\tPrediction\\tScore\\tWarning\\n")
+    for i, (prot, sub) in enumerate(rows):
+        h = zlib.crc32((prot + sub).encode())
+        if h % 5 == 0:
+            continue
+        pred = "DAMAGING" if h % 3 else "TOLERATED"
+        o.write("%d\\t%s\\t%s\\t%s\\t%s\\t%.2f\\t\\n" % (i, "x", prot, sub, pred, (h % 1000) / 100.0 - 5))
+""")
+
+# ------------------------------------------------------- AncestralAllele
+anc = bytearray(chr21[:40000000].encode())
+for k in range(0, len(anc), 997):
+    anc[k] = ord("ACGT"[k % 4])
+for k in range(0, len(anc) - 300, 5000):
+    anc[k:k + 300] = anc[k:k + 300].lower()
+anc = anc.decode()
+def write_fa(path, recs):
+    with open(path, "w") as fh:
+        for name, seq in recs:
+            fh.write(">%s\n" % name)
+            for k in range(0, len(seq), 60):
+                fh.write(seq[k:k + 60] + "\n")
+write_fa(os.path.join(out, "ancestral.fa"), [("__hidden:x:21:1:10:1", "N" * 10), ("ANCESTOR_for_chromosome:GRCh38:21:1:40000000:1", anc), ("plain", "ACGT")])
+write_fa(os.path.join(out, "ancestral_chr.fa"), [("ANCESTOR_for_chromosome:GRCh38:chr21:1:40000000:1", anc)])
+p = os.path.join(out, "ancestral_bgz.fa")
+write_fa(p, [("ANCESTOR_for_chromosome:GRCh38:21:1:40000000:1", anc)])
+subprocess.check_call(["bgzip", "-f", p])
+
+# ------------------------------------------------------ TissueExpression
+import sqlite3
+p = os.path.join(out, "gtex.db")
+if os.path.exists(p):
+    os.remove(p)
+db = sqlite3.connect(p)
+db.execute("CREATE TABLE tissues (transcript TEXT, tissue TEXT, expression REAL)")
+tnames = ["Whole Blood", "Brain - Cortex", "Liver", "Muscle Skeletal", "Lung"]
+for i, (tid, gid, st, en) in enumerate(all_trs):
+    if i % 3 == 0:
+        continue
+    for j, t in enumerate(tnames):
+        if (i + j) % 4 == 0:
+            continue
+        v = [round(rnd.random() * 3, 4), 0.05, 2, 0.1][(i * j) % 4]
+        db.execute("INSERT INTO tissues VALUES (?, ?, ?)", (tid, t, v))
+db.commit()
+db.close()
+
+# ----------------------------------------------------------- RiboseqORFs
+CODE = {}
+_b = "TCAG"
+_aa = "FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG"
+for a1 in range(4):
+    for a2 in range(4):
+        for a3 in range(4):
+            CODE[_b[a1] + _b[a2] + _b[a3]] = _aa[a1 * 16 + a2 * 4 + a3]
+def trl(seq):
+    pep = "".join(CODE.get(seq[k:k + 3], "X") for k in range(0, len(seq) - len(seq) % 3, 3))
+    return pep[:-1] if pep.endswith("*") else pep
+cds = {}
+tr_strand = {}
+for l in gzip.open(os.path.join(td, "chr21.sorted.gff3.gz"), "rt"):
+    f = l.rstrip("\n").split("\t")
+    if len(f) < 9 or l.startswith("#") or f[2] != "CDS":
+        continue
+    a = dict(kv.split("=", 1) for kv in f[8].split(";") if "=" in kv)
+    tid = a.get("Parent", "")[11:]
+    cds.setdefault(tid, []).append((int(f[3]), int(f[4])))
+    tr_strand[tid] = f[6]
+orfs = []
+tr_gene = {t: g for t, g, _, _ in all_trs}
+for i, tid in enumerate(sorted(cds)):
+    if i % 6:
+        continue
+    blocks = sorted(cds[tid])
+    strand = tr_strand[tid]
+    if i % 12 == 0:
+        # the whole CDS, every block
+        segs = blocks
+    else:
+        # a 30-90 codon window of the first exon block as a single-block ORF
+        b = blocks[0] if strand == "+" else blocks[-1]
+        n = 3 * (10 + i % 20)
+        if b[1] - b[0] + 1 < n:
+            continue
+        segs = [(b[0], b[0] + n - 1)] if strand == "+" else [(b[1] - n + 1, b[1])]
+    sq = "".join(chr21[s0 - 1:e0].upper() for s0, e0 in segs)
+    if strand == "-":
+        sq = comp(sq)
+    if len(sq) % 3:
+        continue
+    pep = trl(sq)
+    st, en = segs[0][0] - 1, segs[-1][1]
+    sizes = ",".join(str(e0 - s0 + 1) for s0, e0 in segs)
+    starts = ",".join(str(s0 - 1 - st) for s0, e0 in segs)
+    frames = ",".join("0" for _ in segs)
+    others = tid if i % 4 else "%s,ENST99999999999" % tid
+    orfs.append(("21", st, en, "c21riboseqorf%d" % i, "0", strand, st, en, "0", len(segs), sizes, starts, "ORF%d" % i,
+                 "cmpl", "cmpl", frames, ["uORF", "lncRNA-ORF", "intORF"][i % 3], "G%d" % i, "G%d" % i, "protein_coding",
+                 ["protein_coding", "lncRNA"][i % 2], pep, others, tr_gene.get(tid, "-"), "1", "Chen2020,Ji2015" if i % 2 else "Raj2016"))
+# one ORF whose annotated sequence disagrees with its translation
+if orfs:
+    bad = list(orfs[1])
+    bad[3] = "c21riboseqorf0bad"
+    bad[21] = "M" + bad[21][1:] if not bad[21].startswith("M") else "W" + bad[21][1:]
+    orfs.append(tuple(bad))
+p = os.path.join(out, "riboseq_orfs.bed")
+with open(p, "w") as fh:
+    for o in sorted(orfs, key=lambda x: (x[1], x[2], x[3])):
+        fh.write("\t".join(str(x) for x in o) + "\n")
+bgzip_tabix(p, "-p", "bed")
+if orfs:
+    pos = bad[1] + 5
+    with open(os.path.join(out, "riboseq_bad.vcf"), "w") as fh:
+        fh.write("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
+        r = chr21[pos - 1].upper()
+        fh.write("21\t%d\tribobad\t%s\t%s\t.\t.\t.\n" % (pos, r, "A" if r != "A" else "G"))
+
+# ---------------------------------------------------------------- PostGAP
+cols = ["ld_snp_rsID", "chrom", "pos", "GRCh38_chrom", "GRCh38_pos", "gene_symbol", "gene_id", "disease_name",
+        "disease_efo_id", "score", "r2", "gwas_pvalue", "gwas_pmid"]
+rows = []
+for k, f in enumerate(inp):
+    if k % 3:
+        continue
+    pos = int(f[1])
+    for j in range(1 + k % 4):
+        g = names[(k + j) % len(names)]
+        r = ["rs%d" % (1000 + k), "21", str(pos + 3), "21", str(pos), g, "ENSG%011d" % (k + j),
+             ["asthma", "type 2 diabetes", "Crohn's disease"][j % 3], "EFO_%07d" % (j * 7 + 1),
+             "%.6f" % rnd.random(), "%.2f" % rnd.random(), "%.1e" % (rnd.random() / 1e5), str(20000000 + k)]
+        rows.append(r)
+        if j == 1:
+            rows.append(list(r))  # an exact duplicate: dropped
+        if j == 2:
+            r2 = list(r)
+            r2[2] = str(pos + 9)  # differs only in an unselected column
+            rows.append(r2)
+rows.sort(key=lambda r: int(r[4]))
+p = os.path.join(out, "postgap.txt")
+with open(p, "w") as fh:
+    fh.write("\t".join(cols) + "\n")
+    for r in rows:
+        fh.write("\t".join(r) + "\n")
+bgzip_tabix(p, "-s", "4", "-b", "5", "-e", "5", "-c", "l")
+p = os.path.join(out, "postgap_nohead.txt")
+with open(p, "w") as fh:
+    for r in rows:
+        fh.write("\t".join(r) + "\n")
+bgzip_tabix(p, "-s", "4", "-b", "5", "-e", "5")
+
 print("plugin test data in", out)

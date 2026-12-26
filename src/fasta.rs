@@ -22,6 +22,8 @@ pub struct Genome {
     names: Vec<String>,
     lens: HashMap<String, i64>,
     current: Option<(String, Arc<Vec<u8>>)>,
+    /// keep soft-masked (lower case) bases as they are
+    pub keep_case: bool,
 }
 
 fn is_gz(p: &Path) -> std::io::Result<bool> {
@@ -34,7 +36,7 @@ fn is_gz(p: &Path) -> std::io::Result<bool> {
 impl Genome {
     pub fn open(path: &Path) -> Result<Genome, String> {
         let gz = is_gz(path).map_err(|e| format!("cannot open FASTA {}: {e}", path.display()))?;
-        let mut g = Genome { path: path.to_path_buf(), gz, index: HashMap::new(), names: vec![], lens: HashMap::new(), current: None };
+        let mut g = Genome { path: path.to_path_buf(), gz, index: HashMap::new(), names: vec![], lens: HashMap::new(), current: None, keep_case: false };
         if gz {
             g.scan_names_gz()?;
         } else {
@@ -199,7 +201,7 @@ impl Genome {
                 break;
             }
             if !b.is_ascii_whitespace() {
-                seq.push(b.to_ascii_uppercase());
+                seq.push(if self.keep_case { b } else { b.to_ascii_uppercase() });
                 if seq.len() as u64 == e.len {
                     break;
                 }
@@ -222,7 +224,7 @@ impl Genome {
                 let n = String::from_utf8_lossy(&line[1..]).split_whitespace().next().unwrap_or("").to_string();
                 inside = n == name;
             } else if inside {
-                seq.extend(line.iter().filter(|b| !b.is_ascii_whitespace()).map(|b| b.to_ascii_uppercase()));
+                seq.extend(line.iter().filter(|b| !b.is_ascii_whitespace()).map(|b| if self.keep_case { *b } else { b.to_ascii_uppercase() }));
             }
         }
         if inside { Some(seq) } else { None }

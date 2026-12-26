@@ -14,7 +14,8 @@ run() {
   case "$args" in *RUNDIR*) rm -rf truth/matrix/$name.d; mkdir -p truth/matrix/$name.d; args=${args//RUNDIR/truth/matrix/$name.d} ;; esac
   # plugins come from a VEP_plugins checkout (VEP_PLUGINS=/path/to/VEP_plugins)
   case "$args" in *--plugin*) args="$args --dir_plugins ${VEP_PLUGINS:?set VEP_PLUGINS to a VEP_plugins checkout}" ;; esac
-  eval "PATH=$E:\$PATH $E/perl $E/vep -i $input $src --force_overwrite $args -o truth/matrix/$name.out" > truth/matrix/$name.log 2>&1
+  # Perl hash order is pinned so plugins that depend on it give one answer
+  eval "PERL_HASH_SEED=0 PERL_PERTURB_KEYS=0 PATH=$E:\$PATH $E/perl $E/vep -i $input $src --force_overwrite $args -o truth/matrix/$name.out" > truth/matrix/$name.log 2>&1
   echo "done $name ($?)"
 }
 while IFS='|' read -r name input args base; do

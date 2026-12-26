@@ -109,7 +109,7 @@ impl<'a> Tva<'a> {
     fn sv_build(tr: &'a Transcript, sq: &'a TrSeqs, vs: i64, ve: i64, class: &SvClass, up: i64, down: i64) -> Tva<'a> {
         // An empty alternate keeps _get_differing_regions at [0, end-start],
         // as StructuralVariationOverlapAllele defines it.
-        let mut t = Tva::build_bare(tr, sq, vs, ve, "", "", up, down);
+        let mut t = Tva::build_bare(tr, sq, vs, ve, "", "", up, down, false);
         t.sv = Some(class.clone());
         if t.pre.complete_overlap {
             t.sv_early = true;

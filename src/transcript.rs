@@ -288,7 +288,10 @@ impl Transcript {
         if let Some(c) = &self.coding {
             let (s, e) = (c.cdna_coding_start, c.cdna_coding_end);
             let sp = &seqs.spliced;
-            let mut t = if s >= 1 && e >= s && (e as usize) <= sp.len() {
+            // substr: a coding end past the transcript (as a translation
+            // whose SEQ_END counts the whole transcript) stops at its end
+            let e = e.min(sp.len() as i64);
+            let mut t = if s >= 1 && e >= s {
                 sp[(s - 1) as usize..e as usize].to_string()
             } else {
                 String::new()

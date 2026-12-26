@@ -21,6 +21,11 @@ mod subsetvcf;
 mod dbonly;
 mod exonseq;
 mod genetab;
+mod predict;
+mod ancestral;
+mod sqlplug;
+mod riboseq;
+mod postgap;
 pub mod tabixdata;
 
 /// Everything a plugin may look at for one VariationFeatureOverlapAllele.
@@ -216,6 +221,11 @@ fn registry() -> Vec<(&'static str, Ctor)> {
     r.extend(dbonly::registry());
     r.extend(exonseq::registry());
     r.extend(genetab::registry());
+    r.extend(predict::registry());
+    r.extend(ancestral::registry());
+    r.extend(sqlplug::registry());
+    r.extend(riboseq::registry());
+    r.extend(postgap::registry());
     r
 }
 

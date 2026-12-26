@@ -294,3 +294,50 @@ pl_proteinseqs     | mixed21.vcf | --no_stats --plugin ProteinSeqs,reference=RUN
 h_proteinseqs      | mixed21.vcf | --no_stats --fork 2 --plugin ProteinSeqs,RUNDIR/r.fa,RUNDIR/m.fa | h21
 h_proteinseqs_hgvs | mixed21.vcf | --no_stats --hgvs --plugin ProteinSeqs,RUNDIR/r.fa,RUNDIR/m.fa | h21
 pl_proteinseqs_bad | tiny.vcf | --no_stats --plugin ProteinSeqs,reference=RUNDIR/none/r.fa
+pl_dosage          | mixed21.vcf | --no_stats --plugin DosageSensitivity,file=plugins/dosage.tsv.gz
+pl_dosage_cover_sv | sv21.vcf | --no_stats --plugin DosageSensitivity,file=plugins/dosage.tsv.gz,cover=1
+pl_dosage_sv_reg   | sv21.vcf | --no_stats --plugin DosageSensitivity,file=plugins/dosage.tsv.gz | h21
+h_dosage_reg       | tiny.vcf | --no_stats --regulatory --plugin DosageSensitivity,file=plugins/dosage.tsv.gz | h21
+h_dosage_vcf       | mixed21.vcf | --no_stats --vcf --plugin DosageSensitivity,file=plugins/dosage.tsv.gz | h21
+pl_dosage_bgz      | mixed21.vcf | --no_stats --plugin DosageSensitivity,file=plugins/dosage.tsv.big.gz
+pl_dosage_text     | tiny.vcf | --no_stats --plugin DosageSensitivity,file=plugins/dosage.tsv
+pl_dosage_nofile   | tiny.vcf | --no_stats --plugin DosageSensitivity
+pl_dosage_missing  | tiny.vcf | --no_stats --plugin DosageSensitivity,file=plugins/nope.gz
+h_carol            | mixed21.vcf | --no_stats --plugin Carol | h21
+h_carol_p_json     | mixed21.vcf | --no_stats --json --plugin Carol,p --plugin Condel | h21
+h_carol_s          | mixed21.vcf | --no_stats --sift b --polyphen b --humdiv --plugin Carol,score --plugin Condel,,s,1 | h21
+pl_carol_gff       | tiny.vcf | --no_stats --plugin Carol --plugin Condel
+h_condel           | mixed21.vcf | --no_stats --plugin Condel | h21
+h_condel_conf      | mixed21.vcf | --no_stats --plugin Condel,plugins/condel_conf,p | h21
+h_condel_bad       | tiny.vcf | --no_stats --plugin Condel,plugins/condel_bad | h21
+h_condel_noconf    | tiny.vcf | --no_stats --plugin Condel,plugins/condel_noconf | h21
+h_fathmm           | mixed21.vcf | --no_stats --plugin "FATHMM,$PWD/plugins/fathmm/python2 $PWD/plugins/fathmm/fathmm.py" | h21
+pl_fathmm          | mixed21.vcf | --no_stats --plugin "FATHMM,$PWD/plugins/fathmm/python2 $PWD/plugins/fathmm/fathmm.py"
+pl_fathmm_nocmd    | tiny.vcf | --no_stats --plugin FATHMM
+pl_fathmm_badcmd   | tiny.vcf | --no_stats --plugin FATHMM,python3
+pl_fathmm_tmp      | tiny.vcf | --no_stats --tmpdir RUNDIR/none --plugin "FATHMM,python2 x/fathmm.py"
+pl_ancestral       | mixed21.vcf | --no_stats --plugin AncestralAllele,plugins/ancestral.fa
+h_ancestral_bgz    | mixed21.vcf | --no_stats --vcf --plugin AncestralAllele,plugins/ancestral_bgz.fa.gz | h21
+pl_ancestral_chr   | tiny.vcf | --no_stats --plugin AncestralAllele,plugins/ancestral_chr.fa
+pl_ancestral_sv    | sv21.vcf | --no_stats --plugin AncestralAllele,plugins/ancestral.fa
+h_ancestral_reg    | tiny.vcf | --no_stats --regulatory --json --plugin AncestralAllele,plugins/ancestral.fa | h21
+pl_ancestral_none  | tiny.vcf | --no_stats --plugin AncestralAllele,plugins/nope.fa
+pl_tissue          | mixed21.vcf | --no_stats --plugin TissueExpression,db_location:plugins/gtex.db
+h_tissue_only      | mixed21.vcf | --no_stats --json --plugin TissueExpression,db_location:plugins/gtex.db,tissues_only:true,expressed_cutoff:1 | h21
+pl_tissue_sel      | tiny.vcf | --no_stats --plugin TissueExpression,db_location:plugins/gtex.db,tissues:Liver
+pl_tissue_nodb     | tiny.vcf | --no_stats --plugin TissueExpression,db_location:RUNDIR/new.db
+pl_riboseq         | mixed21.vcf | --no_stats --plugin RiboseqORFs,file=plugins/riboseq_orfs.bed.gz
+h_riboseq_json     | mixed21.vcf | --no_stats --json --plugin RiboseqORFs,file=plugins/riboseq_orfs.bed.gz | h21
+h_riboseq_vcf      | mixed21.vcf | --no_stats --vcf --regulatory --plugin RiboseqORFs,file=plugins/riboseq_orfs.bed.gz | h21
+pl_riboseq_nofile  | tiny.vcf | --no_stats --plugin RiboseqORFs
+h_riboseq_nofasta  | tiny.vcf | --no_stats --plugin RiboseqORFs,file=plugins/riboseq_orfs.bed.gz | h21_nofa
+pl_riboseq_bad     | plugins/riboseq_bad.vcf | --no_stats --plugin RiboseqORFs,file=plugins/riboseq_orfs.bed.gz
+pl_postgap          | mixed21.vcf | --no_stats --plugin PostGAP,plugins/postgap.txt.gz
+pl_postgap_cols     | mixed21.vcf | --no_stats --plugin PostGAP,plugins/postgap.txt.gz,gwas_pmid,r2,gene_symbol
+h_postgap_all_json  | mixed21.vcf | --no_stats --json --plugin PostGAP,plugins/postgap.txt.gz,ALL | h21
+h_postgap_vcf       | mixed21.vcf | --no_stats --vcf --plugin PostGAP,plugins/postgap.txt.gz,r2 | h21
+pl_postgap_allq     | mixed21.vcf | --no_stats --tab --plugin PostGAP,plugins/postgap.txt.gz,gene_symbol,ALL
+pl_postgap_badcol   | tiny.vcf | --no_stats --plugin PostGAP,plugins/postgap.txt.gz,nosuch
+pl_postgap_nohead   | tiny.vcf | --no_stats --plugin PostGAP,plugins/postgap_nohead.txt.gz
+pl_postgap_nofile   | tiny.vcf | --no_stats --plugin PostGAP,plugins/none.txt.gz
+pl_gxa              | tiny.vcf | --no_stats --plugin GXA
