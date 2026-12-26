@@ -229,6 +229,8 @@ impl PluginSet {
             match ctor(cfg, params) {
                 Ok(p) => set.plugins.push(p),
                 Err(e) => {
+                    // a die without a newline gets Perl's " at FILE line N.\n"
+                    let e = if e.ends_with('\n') { e } else { format!("{e}\n") };
                     let msg = format!("Failed to instantiate plugin {module}: {e}\n");
                     if cfg.on("safe") {
                         return Err(msg);

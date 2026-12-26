@@ -933,4 +933,26 @@ os.makedirs(os.path.join(out, "pheno_dir"), exist_ok=True)
 for ext in (".gvf.gz", ".gvf.gz.tbi"):
     subprocess.check_call(["cp", p + ext[4:], os.path.join(out, "pheno_dir", "Phenotypes.pm_homo_sapiens_115_GRCh38" + ext)])
 
+# --------------------------------------------------------------- FlagLRG
+tver = {}
+for l in gzip.open(os.path.join(td, "chr21.sorted.gff3.gz"), "rt"):
+    f = l.rstrip("\n").split("\t")
+    if len(f) < 9 or l.startswith("#"):
+        continue
+    a = dict(kv.split("=", 1) for kv in f[8].split(";") if "=" in kv)
+    if a.get("ID", "").startswith("transcript:") and "version" in a:
+        tver[a["ID"][11:]] = a["version"]
+p = os.path.join(out, "list_LRGs_transcripts_xrefs.txt")
+with open(p, "w") as fh:
+    fh.write("# Last modified: 26-12-2026@10:00:00\n")
+    fh.write("# LRG\tHGNC_SYMBOL\tREFSEQ_GENOMIC\tLRG_TRANSCRIPT\tREFSEQ_TRANSCRIPT\tENSEMBL_TRANSCRIPT\tCCDS\n")
+    for i, (tid, gid, st, en) in enumerate(all_trs):
+        if i % 4:
+            continue
+        ver = tver.get(tid, "1")
+        ens = "%s.%s" % (tid, ver) if i % 12 else "-"
+        rs = "NM_%06d.%d" % (i, i % 3 + 1) if i % 3 else "-"
+        sym = '"SYM%d"' % i if i % 10 == 0 else "SYM%d" % i
+        fh.write("LRG_%d\t%s\tNG_%06d.1\tt%d\t%s\t%s\tCCDS%d.1\n" % (i, sym, i, i % 3 + 1, rs, ens, i))
+
 print("plugin test data in", out)

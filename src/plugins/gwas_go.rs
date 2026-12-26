@@ -684,6 +684,15 @@ impl Plugin for Phenotypes {
     fn run(&self, p: &Pctx, _: &Hash) -> Out {
         let vf = p.vf;
         let is_sv = vf.is_sv();
+        if p.transcript().is_none() && (is_sv || p.a.reg.is_some()) {
+            // only IntergenicVariationAllele is spared the ->transcript call
+            let pkg = match (is_sv, p.a.reg.is_some()) {
+                (true, false) => "IntergenicStructuralVariationAllele",
+                (true, true) => "StructuralVariationOverlapAllele",
+                _ => "RegulatoryFeatureVariationAllele",
+            };
+            return Out::Die(format!("Can't locate object method \"transcript\" via package \"Bio::EnsEMBL::Variation::{pkg}\""));
+        }
         let gene_stable_id = p.transcript().and_then(|t| t.gene_id.clone()).unwrap_or_default();
         let (mut s, mut e) = (vf.start, vf.end);
         if s > e {

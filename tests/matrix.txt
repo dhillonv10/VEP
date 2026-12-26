@@ -277,3 +277,10 @@ pl_pheno_sv        | sv21.vcf | --no_stats --plugin Phenotypes,file=plugins/phen
 pl_pheno_sv_json   | sv21.vcf | --no_stats --json --plugin Phenotypes,file=plugins/phenotypes.gvf.gz,phenotype_feature=1
 h_pheno_dir        | mixed21.vcf | --no_stats --assembly GRCh38 --plugin Phenotypes,dir=plugins/pheno_dir | h21
 h_pheno_missing    | tiny.vcf | --no_stats --plugin Phenotypes,dir=plugins | h21
+pl_flaglrg         | mixed21.vcf | --no_stats --plugin FlagLRG,plugins/list_LRGs_transcripts_xrefs.txt
+h_flaglrg_json     | mixed21.vcf | --no_stats --json --plugin FlagLRG,plugins/list_LRGs_transcripts_xrefs.txt | h21
+pl_flaglrg_missing | tiny.vcf | --no_stats --plugin FlagLRG,plugins/none.txt
+pl_nearestgene     | tiny.vcf | --no_stats --plugin NearestGene,limit=2
+pl_nearestgene_bad | tiny.vcf | --no_stats --plugin NearestGene,both_directions
+pl_samecodon       | tiny.vcf | --no_stats --plugin SameCodon
+h_nearestgene      | mixed21.vcf | --no_stats --plugin NearestGene | h21

@@ -734,6 +734,19 @@ impl Runner {
         for w in plugin_warns {
             warner.warn(&w);
         }
+        // a plugin that wants regulatory or motif features turns --regulatory on
+        let wants_reg = plugin_set.plugins.iter().any(|p| {
+            p.feature_types().iter().any(|t| {
+                let t = t.to_lowercase();
+                t.contains("motif") || t.contains("regulatory")
+            })
+        });
+        if wants_reg && !cfg.on("regulatory") {
+            cfg.set("regulatory", "1");
+            if let Some(c) = cache.as_mut() {
+                c.regulatory = c.dir.info.get("regulatory").is_some_and(|v| crate::perl::truthy(Some(v)));
+            }
+        }
         let oc = OutCfg::new(&cfg, custom_headers, std::sync::Arc::new(plugin_set), false);
         let chr_filter = expand_chr_list(&cfg.list("chr"));
         let max_sv_size = cfg.int("max_sv_size").unwrap_or(10_000_000);
