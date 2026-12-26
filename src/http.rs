@@ -124,6 +124,15 @@ pub fn post(url: &str, body: &str, content_type: &str, headers: &[(&str, &str)])
     Ok(Response { status, body: out })
 }
 
+/// GET a URL and stream its body. Non-2xx statuses are errors.
+pub fn get_reader(url: &str) -> Result<Box<dyn Read + Send + Sync>, String> {
+    match agent(url).get(url).call() {
+        Ok(r) => Ok(Box::new(r.into_reader())),
+        Err(ureq::Error::Status(c, _)) => Err(format!("HTTP {c} for {url}")),
+        Err(e) => Err(format!("{e} ({url})")),
+    }
+}
+
 pub fn base64(b: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
