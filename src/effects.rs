@@ -349,6 +349,8 @@ pub struct TvaOut {
     pub intron: Option<String>,
     /// TranscriptVariation::intron_number, whether or not --numbers is on
     pub intron_number: Option<String>,
+    /// TranscriptVariation::exon_number, whether or not --numbers is on
+    pub exon_number: Option<String>,
     pub cdna_position: Option<String>,
     pub cds_position: Option<String>,
     pub protein_position: Option<String>,
@@ -1654,8 +1656,11 @@ pub fn annotate(
             out.intron = n;
         }
     }
-    if opts.numbers && pre.exon {
-        out.exon = t.numbers(true);
+    if pre.exon {
+        out.exon_number = t.numbers(true);
+        if opts.numbers {
+            out.exon = out.exon_number.clone();
+        }
     }
     if opts.default_starts {
         // the TranscriptVariation's own coordinates, codons and peptides

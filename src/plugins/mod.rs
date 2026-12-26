@@ -27,6 +27,8 @@ mod sqlplug;
 mod riboseq;
 mod postgap;
 mod localid;
+mod mutfunc;
+mod lof;
 pub mod tabixdata;
 
 /// Everything a plugin may look at for one VariationFeatureOverlapAllele.
@@ -245,6 +247,8 @@ fn registry() -> Vec<(&'static str, Ctor)> {
     r.extend(riboseq::registry());
     r.extend(postgap::registry());
     r.extend(localid::registry());
+    r.extend(mutfunc::registry());
+    r.extend(lof::registry());
     r
 }
 

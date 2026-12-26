@@ -26,6 +26,15 @@ pub struct BigWig {
     index_offset: u64,
     /// (name, id, size)
     pub chroms: Vec<(String, u32, u32)>,
+    /// zoom levels: (reductionLevel, index offset)
+    zooms: Vec<(u32, u64)>,
+}
+
+/// One element of bigWigSummaryArrayExtended.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SummaryElement {
+    pub valid_count: u32,
+    pub sum_data: f64,
 }
 
 fn rd<const N: usize>(f: &mut File) -> std::io::Result<[u8; N]> {
@@ -46,13 +55,22 @@ impl BigWig {
         } else {
             return Err(format!("ERROR: Failed to open {}\n", path.display()));
         };
-        let mut bw = BigWig { f, swap, uncompress_buf_size: 0, index_offset: 0, chroms: vec![] };
-        bw.f.seek(SeekFrom::Start(8)).map_err(err)?;
+        let mut bw = BigWig { f, swap, uncompress_buf_size: 0, index_offset: 0, chroms: vec![], zooms: vec![] };
+        bw.f.seek(SeekFrom::Start(6)).map_err(err)?;
+        let zoom_levels = bw.u16().map_err(err)?;
         let chrom_tree = bw.u64().map_err(err)?;
         let _full_data = bw.u64().map_err(err)?;
         bw.index_offset = bw.u64().map_err(err)?;
         bw.f.seek(SeekFrom::Start(52)).map_err(err)?;
         bw.uncompress_buf_size = bw.u32().map_err(err)?;
+        bw.f.seek(SeekFrom::Start(64)).map_err(err)?;
+        for _ in 0..zoom_levels {
+            let reduction = bw.u32().map_err(err)?;
+            let _reserved = bw.u32().map_err(err)?;
+            let _data = bw.u64().map_err(err)?;
+            let index = bw.u64().map_err(err)?;
+            bw.zooms.push((reduction, index));
+        }
         bw.read_chroms(chrom_tree).map_err(err)?;
         Ok(bw)
     }
@@ -110,13 +128,115 @@ impl BigWig {
 
     /// Leaf blocks (offset, size) of the R-tree overlapping chrom:[start, end).
     fn blocks(&mut self, id: u32, start: u32, end: u32) -> std::io::Result<Vec<(u64, u64)>> {
-        self.f.seek(SeekFrom::Start(self.index_offset))?;
+        self.blocks_at(self.index_offset, id, start, end)
+    }
+
+    fn blocks_at(&mut self, index: u64, id: u32, start: u32, end: u32) -> std::io::Result<Vec<(u64, u64)>> {
+        self.f.seek(SeekFrom::Start(index))?;
         if self.u32()? != CIRTREE_MAGIC {
             return Err(std::io::Error::other("bad R-tree index"));
         }
         let mut out = Vec::new();
-        self.rtree_node(self.index_offset + 48, id, start, end, &mut out)?;
+        self.rtree_node(index + 48, id, start, end, &mut out)?;
         Ok(out)
+    }
+
+    fn block_data(&mut self, off: u64, size: u64) -> Result<Vec<u8>, String> {
+        self.f.seek(SeekFrom::Start(off)).map_err(|e| e.to_string())?;
+        let mut raw = vec![0u8; size as usize];
+        self.f.read_exact(&mut raw).map_err(|e| e.to_string())?;
+        if self.uncompress_buf_size > 0 {
+            let mut d = Vec::with_capacity(self.uncompress_buf_size as usize);
+            flate2::read::ZlibDecoder::new(&raw[..]).read_to_end(&mut d).map_err(|e| e.to_string())?;
+            Ok(d)
+        } else {
+            Ok(raw)
+        }
+    }
+
+    pub fn chrom_size(&self, chrom: &str) -> Option<u32> {
+        self.chroms.iter().find(|(n, _, _)| n == chrom).map(|c| c.2)
+    }
+
+    /// bbiSummaryArrayExtended(chrom, start, end, 1): the one summary
+    /// element (None where kent finds no data). Zoom levels are used as
+    /// kent uses them, data scaled by the overlapped fraction of a record.
+    pub fn summary(&mut self, chrom: &str, start: u32, end: u32) -> Result<Option<SummaryElement>, String> {
+        if start >= end {
+            return Ok(None);
+        }
+        let zoom_level = ((end - start) / 2) as i64;
+        // bbiBestZoom
+        let mut zoom = None;
+        if zoom_level > 1 {
+            let mut closest = u32::MAX;
+            for &(red, idx) in &self.zooms {
+                if zoom_level > red as i64 {
+                    let diff = (zoom_level - red as i64) as u32;
+                    if diff < closest {
+                        closest = diff;
+                        zoom = Some(idx);
+                    }
+                }
+            }
+        }
+        let Some(&(_, id, _)) = self.chroms.iter().find(|(n, _, _)| n == chrom) else { return Ok(None) };
+        let normalize = |cf: f64, sum: f64| {
+            let vc = cf.ceil() as u32;
+            let nf = vc as f64 / cf;
+            SummaryElement { valid_count: vc, sum_data: sum * nf }
+        };
+        if let Some(index) = zoom {
+            // bbiSummariesInRegion
+            let blocks = self.blocks_at(index, id, start, end).map_err(|e| e.to_string())?;
+            let mut sums: Vec<(u32, u32, u32, f64)> = Vec::new();
+            for (off, size) in blocks {
+                let d = self.block_data(off, size)?;
+                let u32_at = |p: usize| -> u32 {
+                    let b: [u8; 4] = d[p..p + 4].try_into().unwrap();
+                    if self.swap { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) }
+                };
+                for k in 0..d.len() / 32 {
+                    let p = k * 32;
+                    let (cid, s, e, vc) = (u32_at(p), u32_at(p + 4), u32_at(p + 8), u32_at(p + 12));
+                    let sum_data = f32::from_bits(u32_at(p + 24)) as f64;
+                    if cid == id && s.max(start) < e.min(end) {
+                        sums.push((s, e, vc, sum_data));
+                    }
+                }
+            }
+            if sums.is_empty() {
+                return Ok(None);
+            }
+            // bbiSummarySlice over [start, end)
+            let (mut cf, mut sd) = (0f64, 0f64);
+            for &(s, e, vc, sum) in sums.iter().skip_while(|x| x.1 <= start).take_while(|x| x.0 < end) {
+                let overlap = e.min(end) as i64 - s.max(start) as i64;
+                if overlap > 0 {
+                    let factor = overlap as f64 / (e - s) as f64;
+                    cf += vc as f64 * factor;
+                    sd += sum * factor;
+                }
+            }
+            return Ok((cf > 0.0).then(|| normalize(cf, sd)));
+        }
+        let ivs = self.query(chrom, start, end)?;
+        if ivs.is_empty() {
+            return Ok(None);
+        }
+        // bbiIntervalSlice over [start, end)
+        let (mut cf, mut sd) = (0f64, 0f64);
+        for iv in ivs.iter().skip_while(|x| x.end <= start).take_while(|x| x.start < end) {
+            let overlap = iv.end.min(end) as i64 - iv.start.max(start) as i64;
+            if overlap > 0 {
+                let size = (iv.end - iv.start) as f64;
+                let w = size * (overlap as f64 / size);
+                cf += w;
+                sd += iv.value as f64 * w;
+            }
+        }
+        let el = normalize(cf, sd);
+        Ok(Some(el).filter(|e| e.valid_count > 0))
     }
 
     fn rtree_node(&mut self, off: u64, id: u32, start: u32, end: u32, out: &mut Vec<(u64, u64)>) -> std::io::Result<()> {

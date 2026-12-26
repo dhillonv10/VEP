@@ -1244,4 +1244,119 @@ with open(os.path.join(out, "input_spdi.txt"), "w") as fh:
 with open(os.path.join(out, "input_caid.txt"), "w") as fh:
     fh.write("CA000001\n")
 
+# ---------------------------------------------------------------- mutfunc
+def a8(r, missing=0.6):
+    if r.random() < missing:
+        v = "10000000"
+    else:
+        v = "%.3f" % (r.uniform(-5, 8))
+    pad = b"\0" if r.random() < 0.3 else b" "
+    return v.encode().ljust(8, pad)[:8]
+def mf_matrix(n, item, salt):
+    r = random.Random(salt)
+    b = bytearray()
+    for _ in range(n):
+        for _ in range(20):
+            if item == "motif":
+                elm = r.choice(["undefined"] * 6 + ["LIG_SH3_3", "MOD_CK2_1", "DOC_WW_Pin1_4"])
+                pad = b"\0" if r.random() < 0.5 else b" "
+                b += elm.encode().ljust(24, pad)
+                b += struct.pack("<H", r.choice([0, 1] + [0xFFFF] * 4))
+            else:
+                if item == "int":
+                    b += struct.pack("<H", r.choice([0, 1, 2, 0xFFFF]))
+                for _ in range(5):
+                    b += a8(r)
+    return gzip.compress(bytes(b))
+p = os.path.join(out, "mutfunc.db")
+if os.path.exists(p):
+    os.remove(p)
+db = sqlite3.connect(p)
+db.execute("CREATE TABLE consequences(species, md5, item, matrix)")
+for i, tid in enumerate(sorted(cds)):
+    if i % 8:
+        continue
+    blocks = sorted(cds[tid])
+    sq = "".join(chr21[s0 - 1:e0].upper() for s0, e0 in blocks)
+    if tr_strand[tid] == "-":
+        sq = comp(sq)
+    pep = trl(sq)
+    md5 = hashlib.md5(pep.encode()).hexdigest()
+    for k, item in enumerate(["motif", "int", "mod", "exp"]):
+        if (i + k) % 5 == 0:
+            continue
+        # the last positions are left out of some matrices
+        n = len(pep) - (3 if (i + k) % 7 == 0 else 0)
+        db.execute("INSERT INTO consequences VALUES(?,?,?,?)", ("homo_sapiens", md5, item, mf_matrix(n, item, tid + item)))
+    if i % 80 == 0:
+        db.execute("INSERT INTO consequences VALUES(?,?,?,?)", ("mus_musculus", md5, "mod", mf_matrix(len(pep), "mod", tid + "mm")))
+db.execute("CREATE INDEX md5_idx ON consequences(md5)")
+db.commit()
+db.close()
+
+# -------------------------------------------------------------------- LoF
+# LOFTEE's splice models come from a VEP_plugins/loftee checkout
+lp = os.path.join(out, "loftee")
+src = os.environ.get("VEP_PLUGINS")
+if src and os.path.isdir(os.path.join(src, "splice_data")):
+    shutil.rmtree(lp, ignore_errors=True)
+    os.makedirs(lp)
+    for d in ["splice_data", "maxEntScan"]:
+        shutil.copytree(os.path.join(src, d), os.path.join(lp, d))
+    # GERP scores over the coding exons (with flanks), zoom levels included
+    import pyBigWig
+    r = random.Random(77)
+    ivs = []
+    for tid in sorted(cds):
+        for s0, e0 in cds[tid]:
+            ivs.append((max(1, s0 - 300), e0 + 300))
+    ivs.sort()
+    merged = []
+    for a, b in ivs:
+        if merged and a <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    bw = pyBigWig.open(os.path.join(lp, "gerp.bw"), "w")
+    bw.addHeader([("21", len(chr21))])
+    for a, b in merged:
+        starts, ends, vals = [], [], []
+        p0 = a - 1
+        while p0 < b:
+            step = r.choice([1, 1, 1, 3, 7])
+            q = min(b, p0 + step)
+            if r.random() > 0.05:  # a few gaps
+                starts.append(p0); ends.append(q); vals.append(round(r.uniform(-8, 6), 2))
+            p0 = q
+        bw.addEntries(["21"] * len(starts), starts, ends=ends, values=vals)
+    bw.close()
+    # PhyloCSF exon summaries
+    p = os.path.join(lp, "phylocsf.sql")
+    if os.path.exists(p):
+        os.remove(p)
+    db = sqlite3.connect(p)
+    db.execute("CREATE TABLE phylocsf_summary(transcript TEXT, exon INTEGER, corresponding_orf_score REAL, max_score REAL, max_frame INTEGER)")
+    for i, tid in enumerate(sorted(cds)):
+        if i % 4 == 3:
+            continue
+        for e in range(1, 40):
+            if (i + e) % 5 == 0:
+                continue
+            db.execute("INSERT INTO phylocsf_summary VALUES(?,?,?,?,?)", (tid, e, round(r.uniform(-30, 40), 3), round(r.uniform(-10, 60), 3), r.randrange(3)))
+    db.commit()
+    db.close()
+    # human ancestor: chr21 with ancestral changes, named as the input names it
+    anc = bytearray(chr21[:48000000].encode())
+    for k in range(0, len(anc), 37):
+        if anc[k] in b"ACGTacgt" and r.random() < 0.5:
+            anc[k] = ord(r.choice("ACGT"))
+    with open(os.path.join(lp, "human_ancestor.fa"), "w") as fh:
+        fh.write(">21\n")
+        for k in range(0, len(anc), 60):
+            fh.write(anc[k:k + 60].decode() + "\n")
+    subprocess.check_call(["bgzip", "-f", os.path.join(lp, "human_ancestor.fa")])
+    subprocess.check_call(["samtools", "faidx", os.path.join(lp, "human_ancestor.fa.gz")])
+else:
+    print("VEP_PLUGINS not set (or no LOFTEE data in it): skipping LoF data")
+
 print("plugin test data in", out)

@@ -367,3 +367,12 @@ pl_hgvs_offline       | plugins/input_hgvs.txt | --no_stats
 pl_spdi_offline       | plugins/input_spdi.txt | --no_stats
 pl_caid_offline       | plugins/input_caid.txt | --no_stats
 pl_caid_format        | plugins/input_caid.txt | --no_stats --format caid
+pl_mutfunc            | mixed21.vcf | --no_stats --plugin mutfunc,db=plugins/mutfunc.db
+pl_mutfunc_ext        | mixed21.vcf | --no_stats --plugin mutfunc,db=plugins/mutfunc.db,extended=1
+pl_mutfunc_vcf        | mixed21.vcf | --no_stats --vcf --plugin mutfunc,db=plugins/mutfunc.db,extended=1
+pl_mutfunc_json       | mixed21.vcf | --no_stats --json --plugin mutfunc,db=plugins/mutfunc.db
+h_mutfunc_json_ext    | mixed21.vcf | --no_stats --json --plugin mutfunc,db=plugins/mutfunc.db,extended=1 | h21
+pl_mutfunc_sel        | mixed21.vcf | --no_stats --tab --plugin mutfunc,db=plugins/mutfunc.db,motif=1,int=1
+h_mutfunc_nofa        | tiny.vcf | --no_stats --plugin mutfunc,db=plugins/mutfunc.db | h21_nofa
+pl_mutfunc_nodb       | tiny.vcf | --no_stats --plugin mutfunc
+pl_mutfunc_missing    | tiny.vcf | --no_stats --plugin mutfunc,db=RUNDIR/none.db

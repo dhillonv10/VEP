@@ -186,7 +186,7 @@ impl Plugin for SpliceAi {
 
 // ------------------------------------------------------------ MaxEntScan
 
-struct MaxEnt {
+pub(crate) struct MaxEnt {
     me2x5: Vec<f64>,
     seq5: std::collections::HashMap<String, usize>,
     me3: Vec<std::collections::HashMap<usize, f64>>,
@@ -208,7 +208,7 @@ fn read_table(path: &str) -> Result<Vec<String>, String> {
 }
 
 impl MaxEnt {
-    fn load(dir: &str) -> Result<MaxEnt, String> {
+    pub(crate) fn load(dir: &str) -> Result<MaxEnt, String> {
         let me2x5 = read_table(&format!("{dir}/me2x5"))?.iter().map(|v| crate::perl::num(v)).collect();
         let seq5 = read_table(&format!("{dir}/splicemodels/splice5sequences"))?.into_iter().enumerate().map(|(i, s)| (s, i)).collect();
         let mut me3 = Vec::new();
@@ -238,7 +238,7 @@ impl MaxEnt {
         }
     }
 
-    fn score5(&self, seq: &str) -> Result<f64, String> {
+    pub(crate) fn score5(&self, seq: &str) -> Result<f64, String> {
         let s = seq.to_uppercase().into_bytes();
         let at = |i: usize| s.get(i).copied().unwrap_or(0);
         let a = Self::pick(at(3), 0.004, 0.0032, 0.9896, 0.0032) * Self::pick(at(4), 0.0034, 0.0039, 0.0042, 0.9884)
@@ -265,7 +265,7 @@ impl MaxEnt {
         sum
     }
 
-    fn score3(&self, seq: &str) -> Result<f64, String> {
+    pub(crate) fn score3(&self, seq: &str) -> Result<f64, String> {
         let s = seq.to_uppercase();
         let b = s.as_bytes();
         let at = |i: usize| b.get(i).copied().unwrap_or(0);
