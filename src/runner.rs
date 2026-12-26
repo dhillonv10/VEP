@@ -379,6 +379,19 @@ impl Runner {
         if cfg.on("custom") && cfg.s("fasta").is_none() && !cfg.on("cache") && !cfg.on("database") {
             return Err("ERROR: Cannot use GFF/GTF annotation without a FASTA file (see --fasta)".into());
         }
+        // --transcript_filter (and the option sets that add one, such as
+        // --exclude_predicted), as AnnotationType::Transcript applies it
+        let tfilters = cfg.list("transcript_filter");
+        if !tfilters.is_empty() {
+            let fs = crate::filter::FilterSet::new(&tfilters)?;
+            let mut kept = Vec::with_capacity(all_trs.len());
+            for t in all_trs {
+                if fs.passes(&crate::filter::transcript_record(&t))? {
+                    kept.push(t);
+                }
+            }
+            all_trs = kept;
+        }
         let mut by_chrom: HashMap<String, Vec<Transcript>> = HashMap::new();
         for t in all_trs {
             by_chrom.entry(t.chrom.clone()).or_default().push(t);

@@ -1,0 +1,33 @@
+# name | input (relative to testdata) | filter_vep arguments
+vcf_imp      | truth/matrix/vcf_flags.out | -f "IMPACT is HIGH"
+vcf_imp_om   | truth/matrix/vcf_flags.out | -f "IMPACT is HIGH" --only_matched
+vcf_conseq   | truth/matrix/vcf_flags.out | -f "Consequence match missense"
+vcf_or       | truth/matrix/vcf_flags.out | -f "Consequence is stop_gained or Consequence is frameshift_variant" --only_matched
+vcf_and      | truth/matrix/vcf_flags.out | -f "BIOTYPE is protein_coding and IMPACT is MODERATE"
+vcf_not      | truth/matrix/vcf_flags.out | -f "not IMPACT is MODIFIER" --only_matched
+vcf_paren    | truth/matrix/vcf_flags.out | -f "(IMPACT is HIGH or IMPACT is MODERATE) and not BIOTYPE match pseudo" --only_matched
+vcf_in       | truth/matrix/vcf_flags.out | -f "SYMBOL in APP,SOD1,RUNX1,DYRK1A" --only_matched
+vcf_exists   | truth/matrix/vcf_flags.out | -f "HGVSp" --only_matched
+vcf_nex      | truth/matrix/vcf_flags.out | -f "not SYMBOL" --only_matched
+vcf_num      | truth/matrix/vcf_flags.out | -f "DISTANCE < 500" --only_matched
+vcf_num2     | truth/matrix/vcf_flags.out | -f "Protein_position > 100" -f "Protein_position <= 300" --only_matched
+vcf_count    | truth/matrix/vcf_flags.out | -f "IMPACT is HIGH" -c
+vcf_soft     | truth/matrix/vcf_flags.out | -f "IMPACT is HIGH" --soft_filter
+vcf_list     | truth/matrix/vcf_flags.out | -l
+vcf_startlim | truth/matrix/vcf_flags.out | -f "IMPACT is MODERATE" --start 5 --limit 7
+vcf_test     | truth/matrix/vcf_flags.out | -f "IMPACT" --test 40 -c
+vcf_info     | truth/matrix/vcf_flags.out | -f "STRAND = -1" --only_matched
+vcf_hash     | truth/matrix/vcf_flags.out | -f "Allele is #REF_ALLELE"
+vcf_ne       | truth/matrix/vcf_flags.out | -f "Feature_type ne Transcript"
+vcf_child    | truth/matrix/vcf_flags.out | --ontology -f "Consequence is coding_sequence_variant" --only_matched
+vcf_child2   | truth/matrix/vcf_flags.out | -y -f "Consequence is splice_region_variant or Consequence is UTR_variant" -c
+vcf_caret    | truth/matrix/vcf_flags.out | -f "SYMBOL match ^RUN" -c
+tab_imp      | truth/matrix/tab_everything_gff.out | -f "IMPACT is HIGH"
+tab_sift     | truth/matrix/tab_everything_gff.out | -f "SIFT < 0.05"
+tab_symbol   | truth/matrix/tab_everything_gff.out | -f "symbol is APP" -c
+tab_loc      | truth/matrix/tab_everything_gff.out | -f "Location match 21:2" -c
+tab_list     | truth/matrix/tab_everything_gff.out | --list
+tab_prefix   | truth/matrix/tab_everything_gff.out | -f "Prot > 50" -c
+tab_cds      | truth/matrix/pick.out | -f "CDS_position" -c
+tab_extra    | truth/matrix/pick.out | -f "STRAND is 1 and Consequence match intron"
+tab_regex    | truth/matrix/pick.out | -f "Feature match ENST0000032.*"

@@ -1,20 +1,7 @@
 //! vep-rs: a Rust port of the Ensembl Variant Effect Predictor.
 
-mod annotation;
-mod config;
-mod constants;
-mod effects;
-mod fasta;
-mod genomic;
-mod hgvs;
-mod json;
-mod of;
-mod runner;
-mod seq;
-mod stats;
-mod transcript;
-mod variant;
-mod vcf;
+use vep_rs::{config, constants, runner};
+
 
 const USAGE: &str = "\
 vep-rs: a Rust port of the Ensembl Variant Effect Predictor (VEP 115)

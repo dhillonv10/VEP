@@ -1,0 +1,86 @@
+//! Small emulations of Perl semantics that VEP's behaviour depends on.
+
+/// Perl's numeric value of a string: leading whitespace, an optional sign,
+/// a decimal number with optional exponent, or Inf/NaN; anything else
+/// (after the longest such prefix) is ignored, and no number at all is 0.
+pub fn num(s: &str) -> f64 {
+    let t = s.trim_start();
+    let b = t.as_bytes();
+    let mut i = 0;
+    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+        i += 1;
+    }
+    let neg = i > 0 && b[0] == b'-';
+    let rest = &t[i..];
+    let lower = rest.to_ascii_lowercase();
+    if lower.starts_with("inf") {
+        return if neg { f64::NEG_INFINITY } else { f64::INFINITY };
+    }
+    if lower.starts_with("nan") {
+        return f64::NAN;
+    }
+    let digits_start = i;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    let mut had = i > digits_start;
+    if i < b.len() && b[i] == b'.' {
+        let j = i + 1;
+        let mut k = j;
+        while k < b.len() && b[k].is_ascii_digit() {
+            k += 1;
+        }
+        if k > j || had {
+            had = had || k > j;
+            i = k;
+        }
+    }
+    if !had {
+        return 0.0;
+    }
+    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+        let mut k = i + 1;
+        if k < b.len() && (b[k] == b'+' || b[k] == b'-') {
+            k += 1;
+        }
+        let ds = k;
+        while k < b.len() && b[k].is_ascii_digit() {
+            k += 1;
+        }
+        if k > ds {
+            i = k;
+        }
+    }
+    t[..i].parse::<f64>().unwrap_or(0.0)
+}
+
+/// Perl truthiness of an optional string: undef, "" and "0" are false.
+pub fn truthy(s: Option<&str>) -> bool {
+    matches!(s, Some(v) if !v.is_empty() && v != "0")
+}
+
+/// Perl's `split /$d/, $s`: trailing empty fields are removed.
+pub fn split_drop_trailing<'a>(s: &'a str, d: char) -> Vec<&'a str> {
+    let mut v: Vec<&str> = s.split(d).collect();
+    while v.last().is_some_and(|x| x.is_empty()) {
+        v.pop();
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers() {
+        assert_eq!(num("12abc"), 12.0);
+        assert_eq!(num(" -.5"), -0.5);
+        assert_eq!(num("1e3x"), 1000.0);
+        assert_eq!(num("1e"), 1.0);
+        assert_eq!(num("abc"), 0.0);
+        assert_eq!(num("0.05"), 0.05);
+        assert_eq!(num("5."), 5.0);
+        assert!(num("Inf") > 1e300);
+    }
+}

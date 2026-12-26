@@ -60,8 +60,11 @@ struct Spec {
 }
 
 fn specs() -> Vec<Spec> {
-    PARAM_SPEC
-        .split_whitespace()
+    specs_from(PARAM_SPEC)
+}
+
+fn specs_from(spec: &str) -> Vec<Spec> {
+    spec.split_whitespace()
         .map(|s| {
             let (names, kind, multi) = if let Some((n, t)) = s.split_once('=') {
                 let multi = t.ends_with('@');
@@ -479,6 +482,12 @@ fn parse_argv(args: &[String], specs: &[Spec]) -> Result<Raw, String> {
         return Err(format!("Unexpected extra command-line parameter(s): {}", extra.join(", ")));
     }
     Ok(raw)
+}
+
+/// Getopt::Long::GetOptions over a whitespace-separated option spec
+/// (`name|alias=s`, `=i`, `=f`, `=s@`, flags), for the companion tools.
+pub fn getopt(args: &[String], spec: &str) -> Result<BTreeMap<String, PVal>, String> {
+    parse_argv(args, &specs_from(spec))
 }
 
 fn is_valid_param(specs: &[Spec], key: &str, value: &str) -> bool {

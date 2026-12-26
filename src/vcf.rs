@@ -92,8 +92,8 @@ pub fn check_format(data: &[&str]) -> Option<Format> {
         if region_regex_match(l).is_some() {
             return Some(Format::Region);
         }
-        // ^(.*?\:){2}([^\:]+|)$
-        if l.matches(':').count() == 2 {
+        // ^(.*?\:){2}([^\:]+|)$: at least two colons
+        if l.matches(':').count() >= 2 {
             return Some(Format::Spdi);
         }
         if l.len() > 2 && (l.starts_with("CA") || l.starts_with("ca")) && l[2..].bytes().all(|b| b.is_ascii_digit()) {
@@ -112,10 +112,9 @@ pub fn check_format(data: &[&str]) -> Option<Format> {
         return Some(Format::Vcf);
     }
     if data.len() >= 4 && w(data[0]) && digits(data[1]) && digits(data[2]) {
-        let a = data[3];
-        let two_letters = a.as_bytes().windows(2).any(|p| p[0].is_ascii_alphabetic() && p[1].is_ascii_alphabetic());
-        let slash = a.split('/').count() >= 2 && a.split('/').all(|x| !x.is_empty() && x.chars().all(|c| "ACGTNacgtn-".contains(c)));
-        if two_letters || slash || a.contains('/') {
+        // /([a-z]{2,})|([ACGTN-]+\/[ACGTN-]+)/i
+        static ENS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)([a-z]{2,})|([ACGTN-]+/[ACGTN-]+)").unwrap());
+        if ENS.is_match(data[3]) {
             return Some(Format::Ensembl);
         }
     }

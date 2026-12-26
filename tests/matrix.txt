@@ -40,3 +40,7 @@ tr_default         | tr21.vcf    | --no_stats
 tr_vcf             | tr21.vcf    | --no_stats --vcf --hgvs --variant_class --allele_number --uploaded_allele
 tr_json            | tr21.vcf    | --no_stats --json --variant_class
 tr_minimal         | tr21.vcf    | --no_stats --minimal --variant_class
+tfilter_bio        | mixed21.vcf | --no_stats --symbol --transcript_filter "biotype is protein_coding"
+tfilter_multi      | mixed21.vcf | --no_stats --symbol --biotype --transcript_filter "gene_symbol match ^A" --transcript_filter "not strand is -1"
+tfilter_canon      | mixed21.vcf | --no_stats --vcf --symbol --transcript_filter "is_canonical"
+tfilter_excl       | mixed21.vcf | --no_stats --exclude_predicted --transcript_filter "stable_id in ENST00000400304,ENST00000286827,ENST00000541036"
