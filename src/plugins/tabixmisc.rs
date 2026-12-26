@@ -11,6 +11,8 @@ pub fn registry() -> Vec<(&'static str, super::Ctor)> {
         ("TranscriptAnnotator", transcript_annotator), ("PhenotypeOrthologous", phenotype_orthologous),
         ("FunMotifs", funmotifs),
         ("Geno2MP", geno2mp),
+        ("PON_P2", pon_p2),
+        ("Enformer", enformer),
     ]
 }
 
@@ -511,6 +513,232 @@ impl Plugin for Geno2Mp {
         for d in data {
             if p.vf_matches(&d.r, &d.alt, d.start) {
                 return Out::Fields(d.result);
+            }
+        }
+        Out::none()
+    }
+}
+
+// ---------------------------------------------------------------- PON_P2
+
+struct PonP2 {
+    src: Option<TabixSource<KeyedRec>>,
+    command: Option<String>,
+    hg: Option<String>,
+}
+
+fn pon_p2(_: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let h = params_to_hash(&params)?;
+    let (mut pyscript, mut hg, mut src) = (None, None, None);
+    if h.is_empty() {
+        pyscript = params.first().cloned();
+        hg = params.get(1).cloned();
+    } else if let Some(f) = h.get("file") {
+        if !std::path::Path::new(f).exists() {
+            return Err("\nERROR: No PON_P2 file specified\nTry using 'file=path/to/file.txt.gz'\n".into());
+        }
+        src = Some(TabixSource::open(&[f.clone()])?);
+    } else {
+        pyscript = h.get("pyscript").cloned();
+        hg = h.get("hg").cloned();
+    }
+    if src.is_none() {
+        let Some(py) = &pyscript else {
+            return Err("ERROR: Path to python script not specified! Specify path to python script e.g. --plugin PON_P2,/path/to/python/client/for/ponp2.py,[hg37/hg38]\\n".into());
+        };
+        let Some(g) = &hg else {
+            return Err("ERROR: Reference genome not specified! Specify the reference genome after the path to python file e.g. --plugin PON_P2,/path/to/python/client/for/ponp2.py,[hg37/hg38]\\n".into());
+        };
+        if g != "hg37" && g != "hg38" {
+            return Err("ERROR: Wrong reference genome specified! It should be either 'hg37' or 'hg38'\n".into());
+        }
+        if !std::path::Path::new(py).exists() {
+            return Err("ERROR: Incorrect path to ponp2.py\\n".into());
+        }
+    }
+    Ok(Box::new(PonP2 { src, command: pyscript, hg }))
+}
+
+impl Plugin for PonP2 {
+    fn name(&self) -> &str {
+        "PON_P2"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        vec![("PON_P2".into(), "PON-P2 prediction and score for amino acid substitutions".into())]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        if !p.has_term("missense_variant") {
+            return Out::none();
+        }
+        let vf = p.vf;
+        if vf.start != vf.end {
+            return Out::none();
+        }
+        let r = vf.ref_allele();
+        if !(r.len() == 1 && b"ACGT".contains(&r.as_bytes()[0])) {
+            return Out::none();
+        }
+        if let Some(src) = &self.src {
+            let parse = |l: &str, _: &TabixFile| -> Option<KeyedRec> {
+                let v: Vec<&str> = l.split('\t').collect();
+                let g = |i: usize| v.get(i).copied().unwrap_or("").to_string();
+                Some(KeyedRec {
+                    start: crate::perl::num(&g(1)) as i64,
+                    end: crate::perl::num(&g(2)) as i64,
+                    r: g(3),
+                    alt: g(4),
+                    id: g(6),
+                    result: vec![("pred".into(), V::S(g(7))), ("class".into(), V::S(g(9)))],
+                })
+            };
+            let data = match src.get_data(&vf.chr, vf.start, vf.end, None, &parse) {
+                Ok(d) => d,
+                Err(e) => return Out::Die(e),
+            };
+            for d in data {
+                if !p.vf_matches(&d.r, &d.alt, d.start) {
+                    continue;
+                }
+                let ps = p.a.r.translation_start.map(|x| x.to_string()).unwrap_or_default();
+                let pa = p.pep_allele_string().unwrap_or("");
+                let aa: Vec<&str> = pa.split('/').collect();
+                let (a0, a1) = (aa.first().copied().unwrap_or(""), aa.get(1).copied().unwrap_or(""));
+                if d.id == format!("{a0}{ps}{a1}") || d.id == format!("{a1}{ps}{a0}") {
+                    let s = |k: &str| match d.result.iter().find(|(x, _)| x == k) {
+                        Some((_, V::S(v))) => v.clone(),
+                        _ => String::new(),
+                    };
+                    return Out::one("PON_P2", format!("{}({})", s("pred"), s("class")));
+                }
+                return Out::none();
+            }
+            return Out::none();
+        }
+        // the PON-P2 python client
+        for alt in p.alt_alleles() {
+            let v = format!("{}_{}_{}_{}", vf.chr, vf.start, r, alt);
+            let out = std::process::Command::new("python2").arg(self.command.as_deref().unwrap_or("")).arg(&v).arg(self.hg.as_deref().unwrap_or("")).output();
+            let Ok(o) = out else { return Out::none() };
+            let res: String = String::from_utf8_lossy(&o.stdout).replace(['\r', '\n'], "");
+            if res.is_empty() || res == "0" {
+                return Out::none();
+            }
+            let mut it = res.split('\t');
+            let (pred, prob) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
+            if pred == "cannot" {
+                return Out::none();
+            }
+            return if crate::perl::truthy(Some(pred)) && crate::perl::truthy(Some(prob)) {
+                Out::one("PON_P2", format!("{pred}({prob})"))
+            } else {
+                Out::none()
+            };
+        }
+        Out::none()
+    }
+}
+
+// -------------------------------------------------------------- Enformer
+
+struct Enformer {
+    src: TabixSource<KeyedRec>,
+    sad: bool,
+    sar: bool,
+    pc: bool,
+    only_file: bool,
+}
+
+fn enformer(_: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let mut h = params_to_hash(&params)?;
+    if h.is_empty() {
+        return Err("File needs to be specified to run the Enformer plugin. File can be downloaded from  https://ftp.ensembl.org/pub/current_variation/Enformer \n".into());
+    }
+    let file = h.get("file").cloned().unwrap_or_default();
+    let t = |k: &str| h.get(k).is_some_and(|v| crate::perl::truthy(Some(v)));
+    let (sad, sar, pc) = (t("SAD"), t("SAR"), t("PC"));
+    for k in ["SAD", "SAR", "PC"] {
+        if h.get(k).map(|v| v.as_str()) == Some("0") {
+            h.remove(k);
+        }
+    }
+    let mut src = TabixSource::open(&[file])?.no_expand();
+    src.user_params(&h);
+    Ok(Box::new(Enformer { src, sad, sar, pc, only_file: h.len() == 1 }))
+}
+
+impl Plugin for Enformer {
+    fn name(&self) -> &str {
+        "Enformer"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        let sad = ("Enformer_SAD".to_string(), "Predictions of variant impact on gene expression. SNP Activity Difference (SAD) scores".to_string());
+        let sar = ("Enformer_SAR".to_string(), "Predictions of variant impact on gene expression. SNP Activity Difference logarithm computing".to_string());
+        let pc = ("Enformer_PC".to_string(), "Predictions of variant impact on gene expression. Principal components of variant-effect scores".to_string());
+        let mut out = Vec::new();
+        if self.only_file || self.sad || self.pc {
+            out.push(sad);
+        }
+        if self.only_file || self.sar || self.pc {
+            out.push(sar);
+        }
+        if self.pc {
+            out.push(pc);
+        }
+        out
+    }
+    fn feature_types(&self) -> Vec<&'static str> {
+        vec!["Feature", "Intergenic"]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let parse = |l: &str, _: &TabixFile| -> Option<KeyedRec> {
+            let v: Vec<&str> = l.split('\t').collect();
+            let g = |i: usize| v.get(i).copied().unwrap_or("");
+            let data = g(7);
+            let parts: Vec<&str> = data.split("SAD").collect();
+            let poc = parts.first().copied().unwrap_or("").to_string();
+            let other: Vec<&str> = parts.get(1).map(|x| x.split(';').collect()).unwrap_or_default();
+            let sad = other.first().map(|x| x.replacen('=', "", 1)).unwrap_or_default();
+            let sar = other
+                .get(1)
+                .map(|x| match x.rfind('=') {
+                    Some(i) if i > 0 => x[i + 1..].to_string(),
+                    _ => x.to_string(),
+                })
+                .unwrap_or_default();
+            Some(KeyedRec {
+                start: crate::perl::num(g(1)) as i64,
+                end: 0,
+                r: g(3).into(),
+                alt: g(4).into(),
+                id: poc,
+                result: vec![("Enformer_SAD".into(), V::S(sad)), ("Enformer_SAR".into(), V::S(sar))],
+            })
+        };
+        let (mut s, mut e) = (p.vf.start, p.vf.end);
+        if s > e {
+            std::mem::swap(&mut s, &mut e);
+        }
+        let data = match self.src.get_data(&p.vf.chr, s, e, None, &parse) {
+            Ok(d) => d,
+            Err(e) => return Out::Die(e),
+        };
+        for d in data {
+            if !p.vf_matches(&d.r, &d.alt, d.start) {
+                continue;
+            }
+            if self.only_file {
+                return Out::Fields(d.result);
+            }
+            if self.pc {
+                let mut r = d.result.clone();
+                r.push(("Enformer_PC".into(), V::S(d.id.clone())));
+                return Out::Fields(r);
+            }
+            if self.sad {
+                return Out::Fields(vec![d.result[0].clone()]);
+            }
+            if self.sar {
+                return Out::Fields(vec![d.result[1].clone()]);
             }
         }
         Out::none()

@@ -188,3 +188,10 @@ pl_funmotifs_one   | mixed21.vcf | --no_stats --plugin FunMotifs,plugins/funmoti
 pl_geno2mp         | mixed21.vcf | --no_stats --plugin Geno2MP,file=plugins/geno2mp.vcf.gz
 pl_geno2mp_url     | mixed21.vcf | --no_stats --tab --plugin Geno2MP,file=plugins/geno2mp.vcf.gz,url=1,cols=HPO_CT:AFF_CT
 h_geno2mp          | mixed21.vcf | --no_stats --regulatory --plugin Geno2MP,file=plugins/geno2mp.vcf.gz,cols=AFF_CT | h21
+pl_ponp2           | mixed21.vcf | --no_stats --plugin PON_P2,file=plugins/ponp2.txt.gz
+pl_enformer        | mixed21.vcf | --no_stats --plugin Enformer,file=plugins/enformer.vcf.gz
+pl_enformer_pc     | mixed21.vcf | --no_stats --plugin Enformer,file=plugins/enformer.vcf.gz,PC=1
+pl_enformer_sar    | mixed21.vcf | --no_stats --plugin Enformer,file=plugins/enformer.vcf.gz,SAR=1,SAD=0
+pl_enformer_sad0   | mixed21.vcf | --no_stats --plugin Enformer,file=plugins/enformer.vcf.gz,SAD=0
+pl_enformer_cache  | mixed21.vcf | --no_stats --plugin Enformer,file=plugins/enformer.vcf.gz,cache_size=2
+pl_enformer_pos    | mixed21.vcf | --no_stats --plugin Enformer,plugins/enformer.vcf.gz

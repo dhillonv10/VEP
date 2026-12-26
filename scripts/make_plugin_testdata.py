@@ -494,4 +494,30 @@ with open(p, "w") as fh:
         fh.write("21\t%d\t.\t%s\t%s\t.\t.\t%s\n" % (pos, r, a, info))
 bgzip_tabix(p, "-p", "vcf")
 
+# PON-P2: chr start end ref alt . aa pred . class
+p = os.path.join(out, "ponp2.txt")
+with open(p, "w") as fh:
+    rows = []
+    for pos, alt, tr, ra, aa, pp, csq in miss:
+        if "missense" not in csq or rnd.random() < 0.2:
+            continue
+        a = ra + pp + aa if rnd.random() < 0.8 else (aa + pp + ra if rnd.random() < 0.5 else "X1Y")
+        rows.append((pos, pos, ref_at(pos), alt, a, rnd.choice(["Pathogenic", "Neutral", "Unknown"]), "%.3f" % rnd.random()))
+    for row in sorted(set(rows)):
+        fh.write("21\t%d\t%d\t%s\t%s\tx\t%s\t%s\tx\t%s\n" % row)
+bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "3")
+
+# Enformer: VCF on chr-prefixed names, PCs before SAD and SAR
+p = os.path.join(out, "enformer.vcf")
+with open(p, "w") as fh:
+    fh.write("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
+    for pos, r, a in sites:
+        if rnd.random() < 0.3:
+            continue
+        info = "PC=%s;SAD=%.4f;SAR=%.4f" % (",".join("%.2f" % rnd.uniform(-1, 1) for _ in range(3)), rnd.uniform(-1, 1), rnd.uniform(-1, 1))
+        if rnd.random() < 0.05:
+            info = "PC=0.1"
+        fh.write("chr21\t%d\t.\t%s\t%s\t.\t.\t%s\n" % (pos, r, a, info))
+bgzip_tabix(p, "-p", "vcf")
+
 print("plugin test data in", out)
