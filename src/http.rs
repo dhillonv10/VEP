@@ -56,6 +56,11 @@ fn agent(url: &str) -> ureq::Agent {
 }
 
 /// rustls with the system roots plus SSL_CERT_FILE, when set.
+/// rustls with the system roots (and SSL_CERT_FILE), for other TLS users.
+pub fn rustls_config() -> Result<rustls::ClientConfig, String> {
+    native_tls_config()
+}
+
 #[allow(deprecated)]
 fn native_tls_config() -> Result<rustls::ClientConfig, String> {
     let mut roots = rustls::RootCertStore::empty();

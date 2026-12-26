@@ -13,6 +13,14 @@ base_args() {
       echo "--cache --offline --dir_cache hcache --fasta chr21.fa" ;;
     h21_nofa)
       echo "--cache --offline --dir_cache hcache" ;;
+    # --database: a MySQL server holding the yeast 115 core and variation
+    # databases (scripts/make_db_testdata.sh); ydbl reads the local copies
+    # made by vep-rs db install instead (Perl truth still uses the server)
+    ydb)
+      echo "--database --host ${VEP_TEST_DB_HOST:-127.0.0.1} --port ${VEP_TEST_DB_PORT:-3306} --user ${VEP_TEST_DB_USER:-ens} --species saccharomyces_cerevisiae" ;;
+    ydbl)
+      if [ "$2" = rs ]; then echo "--database --dir ydb --species saccharomyces_cerevisiae"
+      else base_args ydb truth; fi ;;
     *) echo "unknown matrix base $1" >&2; return 1 ;;
   esac
 }

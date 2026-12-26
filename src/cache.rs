@@ -130,18 +130,45 @@ pub struct CacheDir {
     pub valid_chromosomes: Vec<String>,
     pub region_size: i64,
     pub assembly: Option<String>,
+    /// --database: transcripts come from the Ensembl databases
+    pub db: Option<std::sync::Arc<crate::dbmode::DbMode>>,
 }
 
+#[derive(Clone)]
 pub struct CacheOpts {
     pub root_dir: String,
     pub species: String,
     pub cache_version: String,
+    /// no --cache_version was given
+    pub version_is_default: bool,
     pub assembly: Option<String>,
     pub refseq: bool,
     pub merged: bool,
 }
 
 impl CacheDir {
+    /// The stand-in for a cache under --database: regions of the database
+    /// source's size, read from SQL.
+    pub fn from_db(db: std::sync::Arc<crate::dbmode::DbMode>) -> CacheDir {
+        let mut info = HashMap::new();
+        if db.sift {
+            info.insert("sift".to_string(), "1".to_string());
+        }
+        if db.polyphen {
+            info.insert("polyphen".to_string(), "1".to_string());
+        }
+        CacheDir {
+            dir: PathBuf::new(),
+            info,
+            variation_cols: if db.var.is_some() { crate::dbmode::var_cols() } else { vec![] },
+            version_data: db.version_data.clone(),
+            valid_chromosomes: db.valid_chromosomes(),
+            region_size: crate::dbmode::REGION_SIZE,
+            assembly: db.core.assembly(),
+            db: Some(db),
+        }
+    }
+
     /// CacheDir::dir + info.
     pub fn open(o: &CacheOpts) -> Result<CacheDir, String> {
         let sp = &o.species;
@@ -167,8 +194,28 @@ impl CacheDir {
             .filter(|n| !n.starts_with('.'))
             .collect();
         contents.sort();
-        let matched: Vec<&String> = contents.iter().filter(|n| n.starts_with(&o.cache_version)).collect();
+        let mut matched: Vec<&String> = contents.iter().filter(|n| n.starts_with(&o.cache_version)).collect();
         let mut assembly = o.assembly.clone();
+        let mut o = o.clone();
+        if matched.is_empty() && o.version_is_default {
+            // after `vep-rs install --update` only a newer release may be
+            // installed: use the newest version that has the assembly
+            let mut vers: Vec<(u32, &String)> = contents
+                .iter()
+                .filter_map(|n| {
+                    let (v, a) = n.split_once('_')?;
+                    let ok = o.assembly.as_ref().is_none_or(|x| x == a);
+                    ok.then_some((v.parse::<u32>().ok()?, n))
+                })
+                .collect();
+            vers.sort();
+            if let Some((v, _)) = vers.last() {
+                eprintln!("Using cache version {v}, the newest installed for {name} (version {} not found)", o.cache_version);
+                o.cache_version = v.to_string();
+                matched = contents.iter().filter(|n| n.starts_with(&format!("{v}_"))).collect();
+            }
+        }
+        let o = &o;
         if matched.is_empty() {
             return Err(format!("ERROR: No cache found for {name}, version {}\n", o.cache_version));
         } else if matched.len() == 1 {
@@ -208,6 +255,7 @@ impl CacheDir {
             valid_chromosomes: vec![],
             region_size: 1_000_000,
             assembly,
+            db: None,
         };
         cd.read_info()?;
         if let (Some(ca), Some(ia)) = (&o.assembly, cd.info.get("assembly")) {
@@ -296,6 +344,9 @@ impl CacheDir {
     /// Transcripts of one region file (`deserialized_obj_to_features`), in
     /// file order. A missing file is an empty region.
     pub fn load_region(&self, chr: &str, region: i64) -> Result<Vec<Transcript>, String> {
+        if let Some(db) = &self.db {
+            return db.load_region(chr, region);
+        }
         let p = self.region_file(chr, region);
         let Ok(f) = std::fs::File::open(&p) else { return Ok(vec![]) };
         let mut buf = Vec::new();

@@ -1,0 +1,502 @@
+//! `--database`: annotation read from Ensembl core and variation databases
+//! (AnnotationSource::Database::{Transcript,Variation}). The databases are
+//! either on a MySQL server, as with Perl VEP (ensembldb.ensembl.org by
+//! default), or local copies made by `vep-rs db install`, which are used
+//! when no --host is given.
+
+use crate::cache::PredMatrix;
+use crate::colocated::Existing;
+use crate::config::Config;
+use crate::dbcore::{Core, LoadOpts};
+use crate::sql::{mysql_databases, Db, Mysql, MysqlOpts, Sqlite, Val};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// AnnotationSource::Database cache_region_size
+pub const REGION_SIZE: i64 = 50000;
+
+impl std::fmt::Debug for DbMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "DbMode({} on {})", self.core_name, self.host)
+    }
+}
+
+/// Database::Variation @VAR_CACHE_COLS
+const VAR_COLS: &[&str] = &["variation_name", "failed", "somatic", "start", "end", "allele_string", "strand", "clin_sig", "phenotype_or_disease"];
+
+pub struct DbMode {
+    pub core: Core,
+    pub var: Option<Arc<dyn Db>>,
+    /// the host named in the output header ("Connected to X on HOST")
+    pub host: String,
+    pub core_name: String,
+    /// a local copy: its file (for the freshness check)
+    pub local_core: Option<PathBuf>,
+    pub opts: LoadOpts,
+    pub sift: bool,
+    pub polyphen: bool,
+    pheno_genes: HashSet<String>,
+    preds: Mutex<VecDeque<(String, Arc<HashMap<String, PredMatrix>>)>>,
+    /// variation seq_region ids, for names the core does not resolve
+    var_sr: HashMap<String, i64>,
+    var_sr_names: HashMap<i64, String>,
+    phenotype_attrib_id: i64,
+    clinvar_source: Option<i64>,
+    var_regions: Mutex<VecDeque<((String, i64), Arc<Vec<Existing>>)>>,
+    /// source versions for the header (Database::Transcript/Variation info)
+    pub version_data: Vec<(String, String)>,
+}
+
+/// Species names for the common aliases Perl's registry knows from each
+/// core database's species.alias meta entries.
+pub fn species_alias(s: &str) -> String {
+    let l = s.to_ascii_lowercase();
+    let m = match l.as_str() {
+        "human" | "hsapiens" | "homo_sapiens" => "homo_sapiens",
+        "mouse" | "mmusculus" => "mus_musculus",
+        "rat" | "rnorvegicus" => "rattus_norvegicus",
+        "zebrafish" | "drerio" => "danio_rerio",
+        "chicken" | "ggallus" => "gallus_gallus",
+        "pig" | "sscrofa" => "sus_scrofa",
+        "cow" | "btaurus" => "bos_taurus",
+        "dog" | "cfamiliaris" => "canis_lupus_familiaris",
+        "horse" | "ecaballus" => "equus_caballus",
+        "sheep" | "oaries" => "ovis_aries",
+        "macaque" | "mmulatta" => "macaca_mulatta",
+        "chimp" | "chimpanzee" | "ptroglodytes" => "pan_troglodytes",
+        "fly" | "fruitfly" | "dmelanogaster" => "drosophila_melanogaster",
+        "worm" | "celegans" => "caenorhabditis_elegans",
+        "yeast" | "scerevisiae" => "saccharomyces_cerevisiae",
+        _ => return l,
+    };
+    m.to_string()
+}
+
+fn i(v: &Val) -> i64 {
+    v.int().unwrap_or(0)
+}
+
+/// The newest database of `group` for `species` among a server's names.
+fn pick(names: &[String], species: &str, group: &str, version: &str) -> Option<String> {
+    let prefix = format!("{species}_{group}_");
+    let mut c: Vec<&String> = names
+        .iter()
+        .filter(|n| n.starts_with(&prefix))
+        .filter(|n| {
+            // {sp}_{group}_{ver}_{asm} or {sp}_{group}_{eg}_{ver}_{asm}
+            let rest: Vec<&str> = n[prefix.len()..].split('_').collect();
+            (rest.len() == 2 && rest[0] == version) || (rest.len() == 3 && rest[1] == version)
+        })
+        .collect();
+    c.sort();
+    c.last().map(|s| s.to_string())
+}
+
+impl DbMode {
+    pub fn connect(cfg: &Config) -> Result<DbMode, String> {
+        let species = species_alias(cfg.str_or("species", "homo_sapiens"));
+        let version = cfg.s("db_version").unwrap_or(crate::of::API_VERSION).to_string();
+        let host_given = cfg.on("_host_given");
+        let dir = PathBuf::from(cfg.str_or("dir", "."));
+        let mut local = None;
+        if !host_given {
+            let inst = crate::ensdb::installed(&dir);
+            let want = cfg.s("db_version").and_then(|v| v.parse::<u32>().ok());
+            let core = inst
+                .iter()
+                .filter(|(_, m)| m.species == species && m.group == "core" && want.is_none_or(|w| m.release == w))
+                .max_by_key(|(_, m)| m.release);
+            if let Some((p, m)) = core {
+                let var = inst.iter().find(|(_, v)| v.species == species && v.group == "variation" && v.release == m.release);
+                local = Some((p.clone(), m.db_name.clone(), var.map(|(p, v)| (p.clone(), v.db_name.clone()))));
+            }
+        }
+        let (core_db, var_db, host, local_core): (Arc<dyn Db>, Option<Arc<dyn Db>>, String, Option<PathBuf>) = match local {
+            Some((cp, cn, var)) => {
+                let core: Arc<dyn Db> = Arc::new(Sqlite::open(&cp, &cn)?);
+                let var = match var {
+                    Some((vp, vn)) => Some(Arc::new(Sqlite::open(&vp, &vn)?) as Arc<dyn Db>),
+                    None => None,
+                };
+                (core, var, "local".to_string(), Some(cp))
+            }
+            None => {
+                let mut o = MysqlOpts {
+                    host: cfg.str_or("host", "ensembldb.ensembl.org").to_string(),
+                    port: cfg.str_or("port", "3306").parse().map_err(|_| "ERROR: --port must be a number".to_string())?,
+                    user: cfg.str_or("user", "anonymous").to_string(),
+                    password: cfg.str_or("password", "").to_string(),
+                    db: None,
+                };
+                let names = mysql_databases(&o, &format!("{species}_"))
+                    .map_err(|e| format!("ERROR: Could not connect to database server {}:{}: {e}", o.host, o.port))?;
+                let core = pick(&names, &species, "core", &version).ok_or_else(|| {
+                    let mut m = format!("ERROR: No core database for species {species} version {version} on {}:{}", o.host, o.port);
+                    if !host_given {
+                        m.push_str(&format!(
+                            "\n\nNo local copy was found in {} either; make one with: vep-rs db install --species {species}",
+                            crate::ensdb::db_dir(&dir).display()
+                        ));
+                    }
+                    m
+                })?;
+                if cfg.s("db_version").is_some() && !names.iter().any(|n| n.contains(&version)) {
+                    eprintln!("WARNING: No database names in {}:{} contain version {version}", o.host, o.port);
+                }
+                o.db = Some(core.clone());
+                let core_db: Arc<dyn Db> = Arc::new(Mysql::open(&o)?);
+                let var_db = match pick(&names, &species, "variation", &version) {
+                    Some(v) => {
+                        o.db = Some(v);
+                        Some(Arc::new(Mysql::open(&o)?) as Arc<dyn Db>)
+                    }
+                    None => None,
+                };
+                (core_db, var_db, o.host.clone(), None)
+            }
+        };
+        let core = Core::open(core_db)?;
+        let core_name = core.db.name().to_string();
+        let opts = LoadOpts {
+            uniprot: cfg.on("uniprot"),
+            protein: cfg.on("protein"),
+            xref_refseq: cfg.on("xref_refseq"),
+            domains: cfg.on("domains"),
+            otherfeatures: cfg.s("core_type") == Some("otherfeatures"),
+            merged: cfg.on("merged"),
+            no_prefetch: cfg.on("no_prefetch"),
+        };
+        let mut d = DbMode {
+            core,
+            var: var_db,
+            host,
+            core_name,
+            local_core,
+            opts,
+            sift: cfg.on("sift"),
+            polyphen: cfg.on("polyphen"),
+            pheno_genes: HashSet::new(),
+            preds: Mutex::new(VecDeque::new()),
+            var_sr: HashMap::new(),
+            var_sr_names: HashMap::new(),
+            phenotype_attrib_id: 0,
+            clinvar_source: None,
+            var_regions: Mutex::new(VecDeque::new()),
+            version_data: Vec::new(),
+        };
+        d.load_variation_meta()?;
+        d.version_data = d.info(cfg)?;
+        Ok(d)
+    }
+
+    fn load_variation_meta(&mut self) -> Result<(), String> {
+        let Some(v) = self.var.clone() else { return Ok(()) };
+        // seq_region_cache: the last row of a name wins, as in Perl
+        for r in v.query(&format!("SELECT s.seq_region_id, s.name FROM seq_region s{}", v.natural_order("s")), &[])? {
+            let (id, name) = (i(&r[0]), r[1].text().unwrap_or_default());
+            self.var_sr.insert(name.clone(), id);
+            self.var_sr_names.insert(id, name);
+        }
+        self.phenotype_attrib_id = v
+            .query("SELECT attrib_id FROM attrib WHERE value = 'Phenotype_or_Disease'", &[])?
+            .first()
+            .map(|r| i(&r[0]))
+            .unwrap_or(0);
+        self.clinvar_source = v.query("SELECT source_id FROM source WHERE name = 'ClinVar'", &[])?.last().map(|r| i(&r[0]));
+        // PhenotypeFeatureAdaptor::fetch_all_by_Gene: significant
+        // associations of any phenotype class
+        for r in v.query(
+            "SELECT DISTINCT pf.object_id FROM phenotype_feature pf JOIN phenotype p ON p.phenotype_id = pf.phenotype_id \
+             WHERE pf.type = 'Gene' AND pf.is_significant = 1 AND p.class_attrib_id IN \
+             (SELECT a.attrib_id FROM attrib a JOIN attrib_type t ON t.attrib_type_id = a.attrib_type_id WHERE t.code = 'phenotype_type')",
+            &[],
+        )? {
+            if let Some(g) = r[0].text() {
+                self.pheno_genes.insert(g);
+            }
+        }
+        Ok(())
+    }
+
+    /// Database::Transcript::info and Database::Variation::info, with
+    /// check_sift_polyphen.
+    fn info(&mut self, cfg: &Config) -> Result<Vec<(String, String)>, String> {
+        let mut info: Vec<(String, String)> = Vec::new();
+        let set = |info: &mut Vec<(String, String)>, k: &str, v: String| match info.iter_mut().find(|(x, _)| x == k) {
+            Some(e) => e.1 = v,
+            None => info.push((k.to_string(), v)),
+        };
+        for key in ["assembly.name", "gencode.version", "genebuild.initial_release_date", "genebuild.version"] {
+            if let Some(v) = self.core.meta(key).first() {
+                set(&mut info, key.split('.').next().unwrap(), v.to_string());
+            }
+        }
+        if let Some(v) = self.var.clone() {
+            for (tool, on) in [("sift", self.sift), ("polyphen", self.polyphen)] {
+                if !on {
+                    continue;
+                }
+                let rows = v.query("SELECT meta_value FROM meta WHERE meta_key = ?", &[Val::Text(format!("{tool}_version"))])?;
+                if let Some(x) = rows.first().and_then(|r| r[0].text()) {
+                    set(&mut info, tool, x);
+                }
+            }
+            for src in ["dbSNP", "COSMIC", "ClinVar", "ESP", "HGMD-PUBLIC"] {
+                let rows = v.query("SELECT version FROM source WHERE name = ?", &[Val::Text(src.into())])?;
+                if let Some(x) = rows.first().and_then(|r| r[0].text()).filter(|x| !x.is_empty() && x != "0") {
+                    set(&mut info, src, x);
+                }
+            }
+        }
+        // check_sift_polyphen happens in the runner, from these versions
+        self.sift &= info.iter().any(|(k, _)| k == "sift");
+        self.polyphen &= info.iter().any(|(k, _)| k == "polyphen");
+        let _ = cfg;
+        Ok(info)
+    }
+
+    pub fn valid_chromosomes(&self) -> Vec<String> {
+        let mut v = self.core.names().to_vec();
+        v.sort();
+        v
+    }
+
+    /// Database::Transcript::get_features_by_regions_uncached for one region.
+    pub fn load_region(&self, chr: &str, region: i64) -> Result<Vec<crate::transcript::Transcript>, String> {
+        let pheno = |g: &str| self.pheno_genes.contains(g);
+        let mut trs = self.core.region_transcripts(chr, region, REGION_SIZE, &self.opts, &pheno)?;
+        if self.sift || self.polyphen {
+            for t in trs.iter_mut() {
+                let Some(c) = t.cache.as_mut() else { continue };
+                let Some(pep) = c.peptide.clone() else { continue };
+                let preds = self.predictions(&pep)?;
+                if !preds.is_empty() {
+                    Arc::make_mut(c).predictions = (*preds).clone();
+                }
+            }
+        }
+        Ok(trs)
+    }
+
+    /// get_sift_polyphen: the matrices for a peptide, by its MD5.
+    fn predictions(&self, peptide: &str) -> Result<Arc<HashMap<String, PredMatrix>>, String> {
+        let md5 = format!("{:x}", <md5::Md5 as md5::Digest>::digest(peptide.as_bytes()));
+        if let Some((_, d)) = self.preds.lock().unwrap().iter().find(|(m, _)| *m == md5) {
+            return Ok(d.clone());
+        }
+        let mut data = HashMap::new();
+        if let Some(v) = &self.var {
+            let rows = v.query(
+                "SELECT a.value, p.prediction_matrix FROM protein_function_predictions p \
+                 JOIN translation_md5 t ON p.translation_md5_id = t.translation_md5_id \
+                 JOIN attrib a ON p.analysis_attrib_id = a.attrib_id \
+                 WHERE t.translation_md5 = ? AND a.value IN ('sift', 'polyphen_humvar', 'polyphen_humdiv')",
+                &[Val::Text(md5.clone())],
+            )?;
+            for r in rows {
+                let (Some(a), Some(m)) = (r[0].text(), r[1].bytes()) else { continue };
+                if m.is_empty() {
+                    continue;
+                }
+                let sup = if a.starts_with("dbnsfp") { a.clone() } else { a.split('_').next().unwrap_or("").to_string() };
+                data.entry(a).or_insert_with(|| PredMatrix::new(sup, m));
+            }
+        }
+        let d = Arc::new(data);
+        let mut c = self.preds.lock().unwrap();
+        c.push_back((md5, d.clone()));
+        if c.len() > 50 {
+            c.pop_front();
+        }
+        Ok(d)
+    }
+
+    /// The variation seq_region_id of a chromosome. The core's id is used
+    /// when the variation database has it under the same name (the two
+    /// share ids); Perl's name hash keeps the last of several same-named
+    /// regions, which loses every variant of yeast chromosomes.
+    fn var_region_id(&self, chr: &str) -> Option<i64> {
+        if let Some(sr) = self.core.region(chr) {
+            if self.var_sr_names.get(&sr.id).is_some_and(|n| *n == sr.name) {
+                return Some(sr.id);
+            }
+        }
+        self.var_sr.get(chr).copied()
+    }
+
+    /// Database::Variation::get_features_by_regions_uncached for one region:
+    /// the variants starting in it, filtered by --failed.
+    pub fn region_variants(&self, chr: &str, region: i64, failed: f64) -> Result<Arc<Vec<Existing>>, String> {
+        let key = (chr.to_string(), region);
+        if let Some((_, v)) = self.var_regions.lock().unwrap().iter().find(|(k, _)| *k == key) {
+            return Ok(v.clone());
+        }
+        let mut out = Vec::new();
+        if let (Some(v), Some(sr)) = (self.var.clone(), self.var_region_id(chr)) {
+            let (s, e) = (region * REGION_SIZE + 1, (region + 1) * REGION_SIZE);
+            let (clin, impact) = match self.clinvar_source {
+                Some(src) => (self.clinsig_alleles(&v, sr, s, e, src)?, self.somatic_impact(&v, sr, s, e, src)?),
+                None => (HashMap::new(), HashMap::new()),
+            };
+            let rows = v.query(
+                &format!(
+                    "SELECT vf.variation_id, vf.variation_name, CASE WHEN fv.variation_id IS NULL THEN 0 ELSE 1 END, \
+                     vf.somatic, vf.seq_region_start, vf.seq_region_end, vf.allele_string, vf.seq_region_strand, \
+                     REPLACE(vf.clinical_significance, ' ', '_'), vf.evidence_attribs \
+                     FROM variation_feature vf LEFT JOIN failed_variation fv ON fv.variation_id = vf.variation_id \
+                     WHERE vf.seq_region_id = ? AND vf.seq_region_start >= ? AND vf.seq_region_start <= ?{}",
+                    v.order_by("vf.seq_region_start, vf.rowid")
+                ),
+                &[Val::Int(sr), Val::Int(s), Val::Int(e)],
+            )?;
+            let pa = self.phenotype_attrib_id.to_string();
+            for r in rows {
+                let text = |k: usize| r[k].text();
+                let pod = text(9).is_some_and(|ev| ev.split(',').any(|x| x == pa));
+                let mut allele = text(6).unwrap_or_default();
+                allele = allele.split_whitespace().collect::<Vec<_>>().join("_");
+                if allele.ends_with('/') {
+                    allele = allele.trim_end_matches('/').to_string();
+                }
+                if let Some(p) = allele.find("//") {
+                    allele.replace_range(p..p + 2, "/");
+                }
+                let name = text(1).unwrap_or_default();
+                let (vs, ve) = (i(&r[4]), i(&r[5]));
+                let vals: Vec<Option<String>> = vec![
+                    Some(name.clone()),
+                    Some(i(&r[2]).to_string()),
+                    Some(text(3).unwrap_or_else(|| "0".into())),
+                    Some(vs.to_string()),
+                    Some(ve.to_string()),
+                    Some(allele),
+                    Some(text(7).unwrap_or_else(|| "1".into())),
+                    text(8).filter(|x| !x.is_empty()),
+                    Some(if pod { "1" } else { "0" }.to_string()),
+                ];
+                let mut cols: Vec<(String, Option<String>)> = VAR_COLS.iter().map(|c| c.to_string()).zip(vals).collect();
+                let k = format!("{sr}:{vs}-{ve}");
+                if let Some(pfas) = clin.get(&k) {
+                    let mut sigs: Vec<String> = pfas
+                        .iter()
+                        .filter(|p| p.get("id").is_some_and(|id| *id == name))
+                        .filter_map(|p| Some(format!("{}:{}", p.get("risk_allele").map(|s| s.as_str()).unwrap_or(""), p.get("clinvar_clin_sig")?.replace(' ', "_"))))
+                        .collect();
+                    // Perl joins hash keys (random order); sorted here
+                    sigs.sort();
+                    sigs.dedup();
+                    if !sigs.is_empty() {
+                        cols.push(("clin_sig_allele".into(), Some(sigs.join(";"))));
+                    }
+                }
+                if let Some(pfs) = impact.get(&k) {
+                    let mut l = Vec::new();
+                    for p in pfs {
+                        let ph = p.get("phenotype").map(|s| s.as_str()).unwrap_or("");
+                        if let Some(s) = p.get("somatic_clin_sig").filter(|s| !s.is_empty()) {
+                            l.push(format!("{ph}({})", s.replace(',', ";")));
+                        }
+                        if let Some(s) = p.get("oncogenic_clin_sig").filter(|s| !s.is_empty()) {
+                            l.push(format!("{ph}(oncogenicity:{s})"));
+                        }
+                    }
+                    if !l.is_empty() {
+                        cols.push(("clinical_impact".into(), Some(l.join(";"))));
+                    }
+                }
+                cols.push(("variation_id".into(), Some(i(&r[0]).to_string())));
+                let strand = i(&r[7]);
+                let ex = Existing { cols, start: vs, end: ve, strand: if strand == 0 { 1 } else { strand }, matched: None };
+                // filter_variation
+                if ex.num("failed") > failed {
+                    continue;
+                }
+                out.push(ex);
+            }
+        }
+        let a = Arc::new(out);
+        let mut c = self.var_regions.lock().unwrap();
+        c.push_back((key, a.clone()));
+        if c.len() > 20 {
+            c.pop_front();
+        }
+        Ok(a)
+    }
+
+    /// Phenotype features of ClinVar in a region, each as the key=value
+    /// pairs Perl splits out of its CONCAT_WS string.
+    fn pf_attribs(&self, v: &Arc<dyn Db>, sr: i64, s: i64, e: i64, src: i64, somatic: bool) -> Result<HashMap<String, Vec<HashMap<String, String>>>, String> {
+        let dna = if somatic { "pf.DNA_type = 'Somatic'" } else { "(pf.DNA_type = 'Germline' OR pf.DNA_type IS NULL) AND EXISTS (SELECT 1 FROM phenotype_feature_attrib x WHERE x.phenotype_feature_id = pf.phenotype_feature_id AND x.attrib_type_id = 483)" };
+        let codes = if somatic { ["somatic_clin_sig", "oncogenic_clin_sig"] } else { ["risk_allele", "clinvar_clin_sig"] };
+        let rows = v.query(
+            &format!(
+                "SELECT pf.phenotype_feature_id, pf.seq_region_id, pf.seq_region_start, pf.seq_region_end, pf.object_id, p.description, at.code, pfa.value \
+                 FROM phenotype_feature pf JOIN phenotype p ON pf.phenotype_id = p.phenotype_id \
+                 LEFT JOIN phenotype_feature_attrib pfa ON pf.phenotype_feature_id = pfa.phenotype_feature_id \
+                 LEFT JOIN attrib_type at ON pfa.attrib_type_id = at.attrib_type_id \
+                 WHERE pf.seq_region_id = ? AND pf.seq_region_start >= ? AND pf.seq_region_end <= ? AND pf.source_id = ? AND {dna} \
+                 ORDER BY pf.seq_region_id, pf.seq_region_start, pf.seq_region_end, pf.phenotype_feature_id"
+            ),
+            &[Val::Int(sr), Val::Int(s), Val::Int(e), Val::Int(src)],
+        )?;
+        // group by phenotype feature, keeping query order
+        let mut order: Vec<i64> = Vec::new();
+        let mut by: HashMap<i64, (String, String, String, Vec<String>)> = HashMap::new();
+        for r in rows {
+            let id = i(&r[0]);
+            let ent = by.entry(id).or_insert_with(|| {
+                order.push(id);
+                (format!("{}:{}-{}", i(&r[1]), i(&r[2]), i(&r[3])), r[4].text().unwrap_or_default(), r[5].text().unwrap_or_default(), Vec::new())
+            });
+            if let (Some(c), Some(val)) = (r[6].text(), r[7].text()) {
+                if codes.contains(&c.as_str()) {
+                    ent.3.push(format!("{c}={val}"));
+                }
+            }
+        }
+        let mut out: HashMap<String, Vec<HashMap<String, String>>> = HashMap::new();
+        for id in order {
+            let (k, obj, desc, attrs) = by.remove(&id).unwrap();
+            let mut parts = vec![format!("id={obj}"), format!("pf_id={id}")];
+            if !attrs.is_empty() {
+                parts.push(attrs.join("; "));
+            }
+            if somatic {
+                parts.push(format!("phenotype={desc}"));
+            }
+            let mut h = HashMap::new();
+            for p in parts.join("; ").split(';') {
+                let mut kv = p.split('=');
+                let key = kv.next().unwrap_or("").trim().to_string();
+                h.insert(key, kv.next().unwrap_or("").to_string());
+            }
+            out.entry(k).or_default().push(h);
+        }
+        Ok(out)
+    }
+
+    fn clinsig_alleles(&self, v: &Arc<dyn Db>, sr: i64, s: i64, e: i64, src: i64) -> Result<HashMap<String, Vec<HashMap<String, String>>>, String> {
+        self.pf_attribs(v, sr, s, e, src, false)
+    }
+
+    fn somatic_impact(&self, v: &Arc<dyn Db>, sr: i64, s: i64, e: i64, src: i64) -> Result<HashMap<String, Vec<HashMap<String, String>>>, String> {
+        self.pf_attribs(v, sr, s, e, src, true)
+    }
+
+    /// The freshness warning for a local copy, or for a server whose
+    /// databases are older than the newest Ensembl release.
+    pub fn release_notice(&self, dir: &Path, online: bool) -> Option<String> {
+        let have: u32 = self.core.schema_version()?.parse().ok()?;
+        let how = match &self.local_core {
+            Some(_) => "vep-rs db update".to_string(),
+            None => "--db_version N (or a newer server)".to_string(),
+        };
+        crate::ensdb::release_notice(dir, have, &format!("the Ensembl database {}", self.core_name), &how, online)
+    }
+}
+
+/// The variation columns of database variants.
+pub fn var_cols() -> Vec<String> {
+    VAR_COLS.iter().map(|s| s.to_string()).collect()
+}

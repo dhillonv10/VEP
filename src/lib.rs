@@ -2,6 +2,8 @@
 
 pub mod annotation;
 pub mod cache;
+pub mod dbcore;
+pub mod dbmode;
 pub mod bgzf;
 pub mod bigwig;
 pub mod colocated;
@@ -19,10 +21,12 @@ pub mod perl;
 pub mod perlhash;
 pub mod ensdb;
 pub mod http;
+pub mod install;
 pub mod plugins;
 pub mod regfeat;
 pub mod runner;
 pub mod seq;
+pub mod sql;
 pub mod stats;
 pub mod storable;
 pub mod tabix;

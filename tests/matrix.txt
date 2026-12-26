@@ -496,3 +496,17 @@ pl_genebe_json        | plugins/rest/app.vcf | --no_stats --json --plugin GeneBe
 pl_lovd               | plugins/rest/app.vcf | --no_stats --plugin LOVD | h21
 pl_lovd_tab           | plugins/rest/app.vcf | --no_stats --tab --plugin LOVD,x --plugin GeneBe,user=a | h21
 pl_nextprot_offline   | plugins/rest/app.vcf | --no_stats --plugin neXtProt | h21
+# --database (yeast 115 on MySQL, and local copies)
+db_default         | yeast/db1k.vcf | --no_stats | ydb
+db_everything      | yeast/db1k.vcf | --no_stats --everything | ydb
+db_local_every     | yeast/db1k.vcf | --no_stats --everything | ydbl
+db_vcf             | yeast/db1k.vcf | --no_stats --vcf --everything | ydb
+db_json            | yeast/db1k.vcf | --no_stats --json --everything | ydb
+db_failed          | yeast/db1k.vcf | --no_stats --check_existing --failed 1 --symbol | ydbl
+db_hgvs_sift       | yeast/db1k.vcf | --no_stats --hgvs --symbol --sift b | ydbl
+db_ids             | yeast/db1k.vcf | --no_stats --uniprot --protein --xref_refseq --ccds --canonical --biotype --domains --tsl --appris | ydbl
+db_tab_fields      | yeast/db1k.vcf | --no_stats --tab --fields Uploaded_variation,Location,Allele,Gene,Feature,Consequence,SIFT,Existing_variation,CLIN_SIG,SOMATIC,PHENO --sift b --check_existing | ydbl
+db_stats           | yeast/db1k.vcf | --stats_text --stats_file STATSFILE --everything | ydbl
+db_pick            | yeast/db1k.vcf | --no_stats --everything --pick --minimal | ydbl
+db_regions_out     | yeast/db1k.vcf | --no_stats --check_existing --exclude_null_alleles --no_check_alleles | ydbl
+yeast_stats_every  | yeast/db1k.vcf | --stats_text --stats_file STATSFILE --everything | yeast

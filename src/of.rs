@@ -2057,6 +2057,9 @@ pub fn vf_output_hashes(
     let mut out = Vec::with_capacity(sel.len());
     for (a, pick) in sel {
         let h = vfoa_hash(vfh.clone(), a, pick, vf, oc, ctx, &mut extra);
+        // hgvs_protein calls so far: each leaves its (shifted) translation
+        // coordinates on the TranscriptVariation, which stats then reads
+        let mut hgvsp_calls = usize::from(oc.hgvsp);
         let h = if oc.plugins.plugins.is_empty() {
             h
         } else {
@@ -2071,13 +2074,19 @@ pub fn vf_output_hashes(
             } else {
                 "Intergenic"
             };
-            match oc.plugins.run(&p, h, feature, warn) {
+            let r = oc.plugins.run(&p, h, feature, warn);
+            hgvsp_calls = p.hgvsp_calls.get();
+            match r {
                 Some(h) => h,
                 None => continue,
             }
         };
         if let Some(st) = stats.as_mut() {
-            st.log_vfoa(a, &h, ctx);
+            let tl = match ctx.and_then(|c| c.at(a)) {
+                Some((c, ti)) if hgvsp_calls > 0 && a.r.coding => Some(plugin_hgvs_translation_coords(vf, a, c, ti, oc, hgvsp_calls - 1).0),
+                _ => None,
+            };
+            st.log_vfoa(a, &h, ctx, tl);
             for (tool, pred) in sift_polyphen_log(a, oc, ctx) {
                 st.log_sift_polyphen(tool, &pred);
             }
@@ -2462,6 +2471,8 @@ pub struct HeaderInfo {
     pub input_headers: Vec<String>,
     pub version_data: Vec<(String, String)>,
     pub cache_dir: Option<String>,
+    /// --database: (database name, host, schema version)
+    pub db: Option<(String, String, String)>,
 }
 
 pub const VEP_VERSION: &str = "115.2";
@@ -2473,11 +2484,14 @@ pub fn tab_headers(oc: &OutCfg, info: &HeaderInfo) -> Vec<String> {
         format!("## ENSEMBL VARIANT EFFECT PREDICTOR v{VEP_VERSION}"),
         format!("## Output produced at {}", info.time),
     ];
+    if let Some((n, host, _)) = &info.db {
+        h.push(format!("## Connected to {n} on {host}"));
+    }
     if let Some(d) = &info.cache_dir {
         h.push(format!("## Using cache in {d}"));
     }
     h.extend([
-        format!("## Using API version {API_VERSION}, DB version ?"),
+        format!("## Using API version {API_VERSION}, DB version {}", info.db.as_ref().map(|d| d.2.as_str()).unwrap_or("?")),
         format!("## vep-rs version {}", env!("CARGO_PKG_VERSION")),
     ]);
     for (k, v) in &info.version_data {
@@ -2540,6 +2554,9 @@ pub fn vcf_headers(oc: &OutCfg, info: &HeaderInfo) -> Vec<String> {
     let mut v = format!("##VEP=\"v{VEP_VERSION}\" API=\"v{API_VERSION}\" time=\"{}\"", info.time);
     if let Some(d) = &info.cache_dir {
         v.push_str(&format!(" cache=\"{d}\""));
+    }
+    if let Some((n, host, _)) = &info.db {
+        v.push_str(&format!(" db=\"{n}@{host}\""));
     }
     v.push_str(&format!(" vep-rs={}", env!("CARGO_PKG_VERSION")));
     for (k, val) in &info.version_data {

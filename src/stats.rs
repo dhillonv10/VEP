@@ -62,6 +62,10 @@ impl Stats {
         let bin = 1_000_000 * (vf.start / 1_000_000);
         *self.chr.entry(vf.chr.clone()).or_default().entry(bin).or_default() += 1;
         *self.var_cons.entry(display_consequence.to_string()).or_default() += 1;
+        // known variants: $vf->{existing} exists once a match was pushed
+        if vf.existing.as_ref().is_some_and(|e| !e.is_empty()) {
+            *self.existing.get_or_insert(0) += 1;
+        }
         let so = vf.class_so_term();
         if !so.is_empty() {
             *self.classes.entry(so.clone()).or_default() += 1;
@@ -83,7 +87,9 @@ impl Stats {
     }
 
     /// log_VariationFeatureOverlapAllele
-    pub fn log_vfoa(&mut self, a: &Ann, h: &Hash, ctx: Option<&ChromCtx>) {
+    /// `tl_start`: the translation start hgvs_protein left on the
+    /// TranscriptVariation, when it ran.
+    pub fn log_vfoa(&mut self, a: &Ann, h: &Hash, ctx: Option<&ChromCtx>, tl_start: Option<Option<i64>>) {
         if let Some(V::L(c)) = h.get("Consequence") {
             for t in c {
                 *self.consequences.entry(t.clone()).or_default() += 1;
@@ -95,9 +101,10 @@ impl Stats {
             }
         }
         if let Some((ctx, ti)) = ctx.and_then(|c| c.at(a)) {
-            if let Some(tp) = a.r.translation_start.filter(|&x| x != 0) {
-                let sq = ctx.tr_seqs(ti);
-                let plen = sq.peptide.as_ref().map(|p| p.len()).unwrap_or(0) as i64;
+            if let Some(tp) = tl_start.unwrap_or(a.r.translation_start).filter(|&x| x != 0 && a.r.coding) {
+                // the cached peptide when the transcript has one
+                let cached = ctx.index.transcripts[ti].cache.as_ref().and_then(|c| c.peptide.as_ref()).map(|p| p.len());
+                let plen = cached.unwrap_or_else(|| ctx.tr_seqs(ti).peptide.as_ref().map(|p| p.len()).unwrap_or(0)) as i64;
                 if plen > 0 {
                     let bin = (10.0 * (tp as f64 / plen as f64)).trunc() as i64;
                     *self.protein_pos.entry(bin).or_default() += 1;

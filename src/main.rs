@@ -22,6 +22,10 @@ https://www.ensembl.org/info/docs/tools/vep/script/vep_options.html):
   --gff_vep_compat           Reproduce VEP's GFF-mode quirks exactly
   --help                     Show this message
 
+Caches and FASTA (replaces INSTALL.pl; see vep-rs install --help):
+  vep-rs install --cache --fasta --species SPECIES --assembly ASM
+  vep-rs install --status | vep-rs install --update
+
 Ensembl databases (local copies, kept current; see vep-rs db --help):
   vep-rs db install --species SPECIES [--groups core,variation] [--regions 21]
   vep-rs db status | vep-rs db update
@@ -32,8 +36,15 @@ Plugin data tools:
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() || (args[0] != "db" && args.iter().any(|a| a == "--help" || a == "-help" || a == "-h")) {
+    if args.is_empty() || (args[0] != "db" && args[0] != "install" && args.iter().any(|a| a == "--help" || a == "-help" || a == "-h")) {
         print!("{USAGE}");
+        return;
+    }
+    if args[0] == "install" {
+        if let Err(e) = vep_rs::install::cli(&args[1..]) {
+            eprintln!("ERROR: {}", e.trim_end());
+            std::process::exit(2);
+        }
         return;
     }
     if args[0] == "db" {

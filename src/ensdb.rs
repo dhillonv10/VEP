@@ -48,6 +48,8 @@ pub fn default_tables(group: &str) -> Option<&'static [&'static str]> {
         "structural_variation_association", "failed_structural_variation", "variation_set", "variation_set_structure",
         "variation_set_variation", "variation_set_structural_variation", "sample", "individual", "sample_population",
         "study", "submitter", "submitter_handle", "subsnp_handle", "subsnp_map", "variation_genename", "variation_hgvs",
+        // SIFT and PolyPhen (--sift, --polyphen)
+        "protein_function_predictions", "translation_md5",
     ];
     match group {
         "core" | "otherfeatures" | "cdna" | "rnaseq" => Some(CORE),
@@ -119,9 +121,9 @@ impl BsdSum {
 }
 
 /// A reader that checksums what passes through it.
-struct Summing<R> {
-    inner: R,
-    sum: std::sync::Arc<std::sync::Mutex<BsdSum>>,
+pub(crate) struct Summing<R> {
+    pub(crate) inner: R,
+    pub(crate) sum: std::sync::Arc<std::sync::Mutex<BsdSum>>,
 }
 
 impl<R: Read> Read for Summing<R> {
@@ -313,7 +315,7 @@ pub struct Manifest {
     pub tables: Vec<(String, u32, u64, u64)>,
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
@@ -417,7 +419,7 @@ pub fn release_base(sites: &Sites, division: &str, species: &str, assembly: Opti
     }
 }
 
-fn fetch_text(url: &str) -> Result<String, String> {
+pub(crate) fn fetch_text(url: &str) -> Result<String, String> {
     fetch_text_t(url, 120)
 }
 
@@ -430,7 +432,7 @@ fn fetch_text_t(url: &str, secs: u64) -> Result<String, String> {
 }
 
 /// The href targets of an HTML directory listing.
-fn listing(url: &str) -> Result<Vec<String>, String> {
+pub(crate) fn listing(url: &str) -> Result<Vec<String>, String> {
     let t = fetch_text(&format!("{}/", url.trim_end_matches('/')))?;
     Ok(t.split("href=\"").skip(1).filter_map(|s| s.split('"').next()).map(|s| s.trim_end_matches('/').to_string()).collect())
 }
@@ -526,6 +528,8 @@ pub struct InstallOpts {
     pub species: String,
     pub assembly: Option<String>,
     pub groups: Vec<String>,
+    /// groups skipped with a note when the species has none
+    pub optional: Vec<String>,
     pub release: Option<u32>,
     pub regions: Vec<String>,
     pub tables: String,
@@ -897,7 +901,14 @@ pub fn install(o: &InstallOpts) -> Result<Vec<PathBuf>, String> {
     std::fs::create_dir_all(db_dir(&o.dir)).map_err(|e| format!("{}: {e}", db_dir(&o.dir).display()))?;
     let mut out = Vec::new();
     for g in &o.groups {
-        let (division, base, name) = locate(&o.sites, &o.division, &o.species, g, release, o.assembly.as_deref())?;
+        let (division, base, name) = match locate(&o.sites, &o.division, &o.species, g, release, o.assembly.as_deref()) {
+            Ok(x) => x,
+            Err(e) if o.optional.contains(g) => {
+                say(o.quiet, &format!("No {g} database for {} in release {release}; skipping it ({e})", o.species));
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         let path = db_path(&o.dir, &name);
         say(o.quiet, &format!("Installing {name} (Ensembl release {release}, {division}) into {}", path.display()));
         let mut m = Manifest {
@@ -1094,7 +1105,9 @@ Common options:
   --quiet        no progress messages
 
 Releases are Ensembl release numbers (Ensembl Genomes = Ensembl - 53).
-install downloads the newest release unless --release is given. --regions
+install fetches the core and variation databases (variation only where the
+species has one) unless --groups names others, such as otherfeatures or
+funcgen. It downloads the newest release unless --release is given. --regions
 keeps only the rows on those sequences (the full dumps are still streamed).
 update rebuilds a database for the newest release, or reloads the tables
 whose dumps changed; the old file is replaced only after the new one is
@@ -1138,11 +1151,10 @@ pub fn cli(args: &[String]) -> Result<(), String> {
     match pos.first().map(String::as_str) {
         Some("install") => {
             let species = opts.get("species").ok_or("db install needs --species")?.to_ascii_lowercase();
-            let species = if species == "human" { "homo_sapiens".to_string() } else { species };
-            let groups = {
-                let g = list("groups");
-                if g.is_empty() { vec!["core".to_string()] } else { g }
-            };
+            let species = crate::dbmode::species_alias(&species);
+            let default_groups = list("groups").is_empty();
+            // --database reads both; a species without variation data gets core only
+            let groups = if default_groups { vec!["core".to_string(), "variation".to_string()] } else { list("groups") };
             install(&InstallOpts {
                 dir,
                 sites,
@@ -1153,6 +1165,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                 release,
                 regions: list("regions"),
                 tables: opts.get("tables").cloned().unwrap_or_else(|| "default".into()),
+                optional: if default_groups { vec!["variation".to_string()] } else { vec![] },
                 quiet,
             })?;
             Ok(())

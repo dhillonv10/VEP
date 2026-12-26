@@ -23,7 +23,7 @@ UNORDERED = {"pick_allele", "per_gene", "pick_allele_gene", "individual", "indiv
 DROP = re.compile(
     r"^(## Output produced at|## Using API version|## VEP command-line|##VEP-command-line|##VEP=|"
     r"## ensembl|## vep-rs|## BioPerl|## HGNC|## sift|## polyphen|## gencode|## genebuild|## assembly|"
-    r"## regbuild|## COSMIC|## ClinVar|## dbSNP|## 1000genomes|## gnomAD|## COSMIC|## Using cache in)"
+    r"## regbuild|## COSMIC|## ClinVar|## dbSNP|## 1000genomes|## gnomAD|## COSMIC|## Using cache in|## Connected to)"
 )
 
 
@@ -37,7 +37,16 @@ SET_RE = re.compile(r"\b(%s)=([^;\t]+)" % "|".join(SET_KEYS))
 UTR_RE = re.compile(r"\b(5UTR_annotation=)([^;\t|]+)")
 
 
+# --database with local copies (base ydbl): Perl's DOMAINS order is whatever
+# plan MySQL picks for each protein_feature query, which varies between
+# queries for one translation in a single run; vep-rs uses a fixed order.
+DOMAINS_RE = re.compile(r"\b(DOMAINS=)([^;\t]+)")
+SORT_DOMAINS = False
+
+
 def set_norm(line):
+    if SORT_DOMAINS:
+        line = DOMAINS_RE.sub(lambda m: m.group(1) + ",".join(sorted(m.group(2).split(","))), line)
     def f(m):
         sep = SET_SEPS[m.group(1)]
         return m.group(1) + "=" + sep.join(sorted(m.group(2).split(sep)))
@@ -267,6 +276,8 @@ def stats_norm(lines):
     for l in lines:
         if re.match(r"^(Start time|End time|Run time|Command line options|VEP version|vep-rs version|Input file|Output file)\t", l):
             continue
+        # the database host (a local copy says "local")
+        l = re.sub(r"^(Annotation sources\t\S+) on \S+$", r"\1", l)
         l = re.sub(r"<tr><td>(Start time|End time|Run time|Command line options|VEP version \(API\)|vep-rs version|Input file|Output file)</td><td>.*?</td></tr>", "", l)
         out.append(l)
     return out
@@ -303,6 +314,18 @@ def matrix_args():
     return out
 
 
+def matrix_bases():
+    """name -> base from tests/matrix.txt"""
+    out = {}
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests", "matrix.txt")
+    for line in open(path):
+        if line.startswith("#") or "|" not in line:
+            continue
+        parts = [x.strip() for x in line.split("|")]
+        out[parts[0]] = parts[3] if len(parts) > 3 else "gff21"
+    return out
+
+
 def main():
     pat = re.compile(sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ".")
     verbose = "-v" in sys.argv
@@ -325,6 +348,8 @@ def main():
                 if verbose:
                     print("     T:", mt, "\n     R:", mr)
             continue
+        global SORT_DOMAINS
+        SORT_DOMAINS = matrix_bases().get(name) == "ydbl"
         t = load(os.path.join(T, name + ".out"))
         r = load(os.path.join(R, name + ".out"))
         if r is None:

@@ -714,6 +714,7 @@ impl Config {
             }
         }
         let full_command = build_full_command(&raw);
+        let host_given = raw.contains_key("host");
         let raw_opts = build_raw_opts(&raw);
         let mut p: HashMap<String, PVal> = raw.into_iter().collect();
         for (k, v) in defaults() {
@@ -726,6 +727,10 @@ impl Config {
             if let Some(PVal::S(s)) = p.get(*k).cloned() {
                 p.insert(k.to_string(), PVal::L(s.split(',').map(String::from).filter(|x| !x.is_empty()).collect()));
             }
+        }
+        if host_given {
+            // --database looks for local copies unless a server is named
+            p.insert("_host_given".into(), PVal::S("1".into()));
         }
         let mut cfg = Config { p, full_command, raw_opts };
         cfg.apply_option_sets();

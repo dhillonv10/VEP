@@ -544,10 +544,34 @@ impl Runner {
         for w in init_warnings {
             warner.warn(&w);
         }
-        if cfg.on("database") {
-            return Err("ERROR: --database (live Ensembl MySQL) is not available in this build yet; use --gff/--gtf with --fasta".into());
-        }
         let mut cache: Option<CacheState> = None;
+        let mut dbmode: Option<Arc<crate::dbmode::DbMode>> = None;
+        if cfg.on("database") {
+            let db = Arc::new(crate::dbmode::DbMode::connect(&cfg)?);
+            // BaseRunner::setup_db_connection
+            if let Some(a) = db.core.assembly() {
+                if let Some(ca) = cfg.s("assembly").filter(|ca| *ca != a) {
+                    return Err(format!(
+                        "ERROR: Assembly version specified by --assembly ({ca}) and assembly version in coord_system table ({a}) do not match\n\n You can use --offline to avoid a database connection entirely\n"
+                    ));
+                }
+                cfg.set("assembly", &a);
+            }
+            if cfg.on("check_frequency") && db.var.is_some() && cfg.on("check_existing") {
+                return Err("ERROR: --check_frequency is not supported using database variation annotation source".into());
+            }
+            if cfg.on("nearest") {
+                warner.warn("WARNING: --nearest is not currently compatible with database annotation type");
+            }
+            if !cfg.on("no_update_check") && !cfg.on("quiet") {
+                let dir = cfg.str_or("dir", ".").to_string();
+                if let Some(w) = db.release_notice(Path::new(&dir), !cfg.on("offline")) {
+                    eprint!("{w}");
+                }
+            }
+            cache = Some(CacheState::new(crate::cache::CacheDir::from_db(db.clone()), &cfg)?);
+            dbmode = Some(db);
+        }
         let mut variation: Option<crate::colocated::VariationCache> = None;
         let mut freq_filter: Option<crate::colocated::FreqFilter> = None;
         if cfg.on("cache") {
@@ -556,10 +580,18 @@ impl Runner {
                 root_dir: root.clone(),
                 species: cfg.s("species").unwrap_or("homo_sapiens").to_string(),
                 cache_version: cfg.s("cache_version").or(cfg.s("db_version")).unwrap_or(of::API_VERSION).to_string(),
+                version_is_default: cfg.s("cache_version").is_none() && cfg.s("db_version").is_none(),
                 assembly: cfg.s("assembly").map(|s| s.to_string()),
                 refseq: cfg.on("refseq"),
                 merged: cfg.on("merged"),
             })?;
+            // the version found, when it fell back to the newest installed
+            if cfg.s("cache_version").is_none() && cfg.s("db_version").is_none() {
+                let leaf = cd.dir.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                if let Some(v) = leaf.split('_').next().filter(|v| *v != of::API_VERSION && v.parse::<u32>().is_ok()) {
+                    cfg.set("cache_version", v);
+                }
+            }
             if let Some(a) = &cd.assembly {
                 if cfg.s("assembly").is_none() {
                     cfg.set("assembly", a);
@@ -682,9 +714,14 @@ impl Runner {
                 (k, ChromData { index, seqs: (0..n).map(|_| OnceLock::new()).collect(), regs: Default::default() })
             })
             .collect();
-        let genome = match cfg.s("fasta") {
-            Some(f) => Some(Genome::open(Path::new(f))?),
-            None => None,
+        let genome = match (cfg.s("fasta"), &dbmode) {
+            (Some(f), _) => Some(Genome::open(Path::new(f))?),
+            // --database: sequence from the core database's slices
+            (None, Some(db)) => {
+                let d = db.clone();
+                Some(Genome::from_loader(db.core.names().to_vec(), db.core.lengths(), Arc::new(move |c: &str| d.core.chrom_seq(c))))
+            }
+            (None, None) => None,
         };
         // offline checks (Runner::post_setup_checks)
         if cfg.on("offline") && genome.is_none() {
@@ -736,15 +773,22 @@ impl Runner {
                     }
                 }
             }
-            if cfg.on("af_gnomad") && !cfg.on("everything") && cfg.on("check_existing") && !cd.variation_cols.is_empty()
+            if cfg.on("af_gnomad") && !cfg.on("everything") && cfg.on("check_existing") && !cd.variation_cols.is_empty() && cd.db.is_none()
                 && !cd.variation_cols.iter().any(|c| c == "gnomADe")
             {
                 return Err("ERROR: gnomAD data is not available in this cache\n".into());
             }
-            if cfg.on("check_frequency") && !cd.variation_cols.is_empty() {
+            if cfg.on("check_frequency") && !cd.variation_cols.is_empty() && cd.db.is_none() {
                 freq_filter = Some(crate::colocated::FreqFilter::new(&cfg, &cd.variation_cols)?);
             }
-            if cfg.on("check_existing") && !cd.variation_cols.is_empty() {
+            if let (true, Some(db)) = (cfg.on("check_existing"), cd.db.clone().filter(|d| d.var.is_some())) {
+                variation = Some(crate::colocated::VariationCache::from_db(
+                    db,
+                    cfg.s("failed").and_then(crate::config::perl_num).unwrap_or(0.0),
+                    cfg.on("exclude_null_alleles"),
+                    cfg.on("no_check_alleles"),
+                ));
+            } else if cfg.on("check_existing") && !cd.variation_cols.is_empty() {
                 variation = Some(crate::colocated::VariationCache::new(
                     cd.dir.clone(),
                     cd.variation_cols.clone(),
@@ -1379,7 +1423,10 @@ impl Runner {
                 sources: self
                     .cache
                     .iter()
-                    .map(|c| format!("Cache: <kbd>{}</kbd>", c.dir.dir.display()))
+                    .map(|c| match &c.dir.db {
+                        Some(d) => format!("{} on {}", d.core_name, d.host),
+                        None => format!("Cache: <kbd>{}</kbd>", c.dir.dir.display()),
+                    })
                     .chain(self.sources.iter().map(|s| format!("Custom: {} ({})", s.file, s.typ)))
                     .collect(),
                 lines_read: parser.line_number as u64,
@@ -1421,7 +1468,8 @@ impl Runner {
             full_command: cmd.to_string(),
             input_headers: parser.headers.clone(),
             version_data: self.version_data(),
-            cache_dir: self.cache.as_ref().map(|c| c.dir.dir.display().to_string()),
+            cache_dir: self.cache.as_ref().filter(|c| c.dir.db.is_none()).map(|c| c.dir.dir.display().to_string()),
+            db: self.cache.as_ref().and_then(|c| c.dir.db.as_ref()).map(|d| (d.core_name.clone(), d.host.clone(), d.core.schema_version().unwrap_or_else(|| "?".into()))),
         };
         let lines = match self.oc.fmt {
             OutFmt::Json => vec![],

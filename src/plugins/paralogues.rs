@@ -297,6 +297,7 @@ fn paralogues(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, Stri
         root_dir: cfg.s("dir_cache").or(cfg.s("dir")).unwrap_or(".").to_string(),
         species: cfg.s("species").unwrap_or("homo_sapiens").to_string(),
         cache_version: cfg.s("cache_version").or(cfg.s("db_version")).unwrap_or(crate::of::API_VERSION).to_string(),
+        version_is_default: false,
         assembly: cfg.s("assembly").map(|s| s.to_string()),
         refseq: cfg.on("refseq"),
         merged: cfg.on("merged"),

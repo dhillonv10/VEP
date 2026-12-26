@@ -11,6 +11,8 @@ rusqlite = { version = "0.44.0", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-native-certs = "0.7"
 rustls-pemfile = "2.2.0"
+sha1 = "0.10"
+sha2 = "0.10"
 ureq = { version = "2", default-features = false, features = ["tls", "native-certs"] }
 
 [profile.release]

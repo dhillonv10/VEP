@@ -54,11 +54,43 @@ pub struct VariationCache {
     failed: f64,
     exclude_null_alleles: bool,
     no_check_alleles: bool,
+    /// --database: variants from the variation database
+    db: Option<Arc<crate::dbmode::DbMode>>,
 }
 
 impl VariationCache {
     pub fn new(dir: PathBuf, cols: Vec<String>, failed: f64, exclude_null_alleles: bool, no_check_alleles: bool) -> Self {
-        VariationCache { dir, cols, tabix: Vec::new(), failed, exclude_null_alleles, no_check_alleles }
+        VariationCache { dir, cols, tabix: Vec::new(), failed, exclude_null_alleles, no_check_alleles, db: None }
+    }
+
+    pub fn from_db(db: Arc<crate::dbmode::DbMode>, failed: f64, exclude_null_alleles: bool, no_check_alleles: bool) -> Self {
+        VariationCache { dir: PathBuf::new(), cols: crate::dbmode::var_cols(), tabix: Vec::new(), failed, exclude_null_alleles, no_check_alleles, db: Some(db) }
+    }
+
+    /// AnnotationType::Variation::annotate_InputBuffer with the database
+    /// source: the variants of the regions around the input that overlap
+    /// it, in region and row order.
+    fn lookup_db(&self, db: &crate::dbmode::DbMode, chr: &str, start: i64, end: i64, strand: i64, allele_string: &str) -> Vec<Arc<Existing>> {
+        let mut out: Vec<Arc<Existing>> = Vec::new();
+        let (vs, ve) = (start, end);
+        let (lo, hi) = if start > end { (end, start) } else { (start, end) };
+        let t = |x: i64| ((x - 1) as f64 / crate::dbmode::REGION_SIZE as f64).trunc() as i64;
+        for r in t(lo - 1)..=t(hi + 1) {
+            let Ok(vars) = db.region_variants(chr, r, self.failed) else { continue };
+            for ex in vars.iter() {
+                let (es, ee) = if ex.start > ex.end { (ex.end, ex.start) } else { (ex.start, ex.end) };
+                // get_overlapping_vfs
+                if !(ve >= es && vs <= ee) {
+                    continue;
+                }
+                if let Some(m) = self.compare_existing(start, end, strand, allele_string, ex.clone()) {
+                    if !out.iter().any(|e| e.variation_name() == m.variation_name()) {
+                        out.push(Arc::new(m));
+                    }
+                }
+            }
+        }
+        out
     }
 
     fn tabix(&mut self, chr: &str) -> Option<&mut Tabix> {
@@ -110,6 +142,9 @@ impl VariationCache {
     /// _annotate_pm for one VF: (start, end, strand, allele_string) of the
     /// input; returns the matched existing variants in file order.
     pub fn lookup(&mut self, chr: &str, start: i64, end: i64, strand: i64, allele_string: &str) -> Vec<Arc<Existing>> {
+        if let Some(db) = self.db.clone() {
+            return self.lookup_db(&db, chr, start, end, strand, allele_string);
+        }
         let lines = match self.tabix(chr) {
             Some(t) => t.query(chr, start - 1, end + 1).unwrap_or_default(),
             None => return vec![],

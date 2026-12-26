@@ -24,7 +24,11 @@ pub struct Genome {
     current: Option<(String, Arc<Vec<u8>>)>,
     /// keep soft-masked (lower case) bases as they are
     pub keep_case: bool,
+    /// sequences from elsewhere (the core database under --database)
+    loader: Option<Loader>,
 }
+
+pub type Loader = Arc<dyn Fn(&str) -> Option<Arc<Vec<u8>>> + Send + Sync>;
 
 fn is_gz(p: &Path) -> std::io::Result<bool> {
     let mut f = File::open(p)?;
@@ -36,7 +40,7 @@ fn is_gz(p: &Path) -> std::io::Result<bool> {
 impl Genome {
     pub fn open(path: &Path) -> Result<Genome, String> {
         let gz = is_gz(path).map_err(|e| format!("cannot open FASTA {}: {e}", path.display()))?;
-        let mut g = Genome { path: path.to_path_buf(), gz, index: HashMap::new(), names: vec![], lens: HashMap::new(), current: None, keep_case: false };
+        let mut g = Genome { path: path.to_path_buf(), gz, index: HashMap::new(), names: vec![], lens: HashMap::new(), current: None, keep_case: false, loader: None };
         if gz {
             g.scan_names_gz()?;
         } else {
@@ -48,6 +52,11 @@ impl Genome {
             }
         }
         Ok(g)
+    }
+
+    /// A genome whose sequences come from a function.
+    pub fn from_loader(names: Vec<String>, lens: HashMap<String, i64>, loader: Loader) -> Genome {
+        Genome { path: PathBuf::new(), gz: false, index: HashMap::new(), names, lens, current: None, keep_case: false, loader: Some(loader) }
     }
 
     fn read_fai(&mut self, fai: &Path) -> Result<(), String> {
@@ -174,8 +183,10 @@ impl Genome {
                 return Some(s.clone());
             }
         }
-        let seq = if self.gz { self.load_gz(&real) } else { self.load_plain(&real) }?;
-        let arc = Arc::new(seq);
+        let arc = match &self.loader {
+            Some(l) => l(&real)?,
+            None => Arc::new(if self.gz { self.load_gz(&real) } else { self.load_plain(&real) }?),
+        };
         self.current = Some((real, arc.clone()));
         Some(arc)
     }
