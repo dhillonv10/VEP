@@ -470,7 +470,8 @@ fn annotate_sv_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
                 // StructuralVariationOverlap::new
                 let mut items: Vec<(String, usize, SvAllele)> = Vec::new();
                 if bnds.is_empty() {
-                    items.push((term.clone(), 1, SvAllele { same_chr: vf_same, start: vf.start, end: vf.end }));
+                    // its breakend is an empty hash: never within the feature
+                    items.push((term.clone(), 1, SvAllele { same_chr: false, start: vf.start, end: vf.end }));
                 } else {
                     let close = |same: bool, s: i64, e: i64| same && overlap(s, e, tr.start - 5000, tr.end + 5000);
                     if close(vf_same, vf.start, vf.end) {
@@ -544,6 +545,7 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
         shift_3prime: oc.shift_3prime,
         shift_hgvs: oc.shift_hgvs,
         split_piece: vf.first || vf.merge_with.is_some(),
+        split_coords: vf.split_coords,
         up: oc.up,
         down: oc.down,
         max_shift: 0,

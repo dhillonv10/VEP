@@ -124,45 +124,50 @@ pub fn check_format(data: &[&str]) -> Option<Format> {
 
 /// Utils::get_SO_term for SV descriptions (Parser::get_SO_term).
 pub fn sv_so_term(t: &str) -> Option<&'static str> {
-    let u = t.to_ascii_uppercase();
-    let abbrev: String = if let Some(i) = u.find(":ME") {
-        let pre = &u[..i];
-        let kind = if pre.ends_with("INS") {
-            "INS"
-        } else if pre.ends_with("DEL") {
-            "DEL"
-        } else {
-            ""
-        };
-        if kind.is_empty() {
-            u.trim_matches(['<', '>']).split(':').next().unwrap_or("").to_string()
-        } else {
-            let el = u[i + 3..].trim_start_matches(':').trim_end_matches('>');
-            let el = if el == "L1" { "LINE1" } else { el };
-            let sub = if ["ALU", "HERV", "LINE1", "SVA"].contains(&el) { el } else { "ME" };
-            format!("{kind}_{sub}")
+    use regex::Regex;
+    use std::sync::LazyLock;
+    // Parser::get_SO_term
+    static ME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(INS|DEL):(ME):?([A-Z0-9]+)?").unwrap());
+    static CN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)CN=?[0-9]").unwrap());
+    static CN0: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^<?CN=?0>?$").unwrap());
+    static CN2: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^<?CN=?2>?$").unwrap());
+    static BND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\[\]]|^\.|\.$").unwrap());
+    let lc = t.to_ascii_lowercase();
+    let abbrev: String = if let Some(c) = ME.captures(t) {
+        let mut sub = c[2].to_ascii_uppercase();
+        if let Some(e) = c.get(3) {
+            let mut el = e.as_str().to_ascii_uppercase();
+            if el == "L1" {
+                el = "LINE1".into();
+            }
+            if ["ALU", "HERV", "LINE1", "SVA"].contains(&el.as_str()) {
+                sub = el;
+            }
         }
-    } else if u.contains("DUP:TANDEM") {
+        format!("{}_{sub}", c[1].to_ascii_uppercase())
+    } else if lc.contains("dup:tandem") {
         "TDUP".into()
-    } else if u.contains("CNV:TR") {
+    } else if lc.contains("cnv:tr") {
         "TREP".into()
-    } else if u.contains("CN") && u.trim_matches(['<', '>']).trim_start_matches("CN").trim_start_matches('=').starts_with(|c: char| c.is_ascii_digit()) {
-        let core = u.trim_matches(['<', '>']);
-        match core {
-            "CN0" | "CN=0" => "DEL".into(),
-            "CN2" | "CN=2" => "DUP".into(),
-            _ => "CNV".into(),
+    } else if CN.is_match(t) {
+        if CN0.is_match(t) {
+            "DEL".into()
+        } else if CN2.is_match(t) {
+            "DUP".into()
+        } else {
+            "CNV".into()
         }
-    } else if u.contains("CNV") {
+    } else if lc.contains("cnv") {
         "CNV".into()
-    } else if u.contains('[') || u.contains(']') || u.starts_with('.') || u.ends_with('.') {
+    } else if BND.is_match(t) {
         "BND".into()
-    } else if u.starts_with('<') || u.ends_with('>') {
-        let s = u.replace(['<', '>'], "");
+    } else if t.starts_with('<') || t.ends_with('>') {
+        let s = t.replace(['<', '>'], "");
         s.split(':').next().unwrap_or("").to_string()
     } else {
-        u.clone()
+        t.to_string()
     };
+    // %Bio::EnsEMBL::Variation::Utils::Config::SO_TERMS
     Some(match abbrev.as_str() {
         "INS" => "insertion",
         "DEL" => "deletion",
@@ -181,12 +186,84 @@ pub fn sv_so_term(t: &str) -> Option<&'static str> {
         "DEL_LINE1" => "LINE1_deletion",
         "INS_SVA" => "SVA_insertion",
         "DEL_SVA" => "SVA_deletion",
-        "TREP" => "short_tandem_repeat_variation",
-        "CPX" => "complex_structural_alteration",
-        "CN_GAIN" | "GAIN" => "copy_number_gain",
-        "CN_LOSS" | "LOSS" => "copy_number_loss",
+        "TREP" => "tandem_repeat",
         _ => return None,
     })
+}
+
+/// Perl truthiness of an INFO value: absent, "" and "0" are false.
+fn info_true(info: &BTreeMap<String, Option<String>>, k: &str) -> Option<String> {
+    info.get(k).cloned().flatten().filter(|v| !v.is_empty() && v != "0")
+}
+
+/// Parser::VCF::_expand_tandem_repeat_allele_string: the allele string of
+/// a tandem repeat built from its RUS and RUC (or RB) INFO fields.
+pub fn expand_tandem_repeat(typ: &str, info: &BTreeMap<String, Option<String>>, ref_: &str, max_sv_size: i64, w: &mut Warn) -> Option<String> {
+    let rus = info_true(info, "RUS")?;
+    let ruc = info_true(info, "RUC");
+    let rb = info_true(info, "RB");
+    if ruc.is_none() && rb.is_none() {
+        return None;
+    }
+    if info_true(info, "CIRUC").is_some() || info_true(info, "CIRB").is_some() {
+        w.msgs.push("WARNING: CIRUC and CIRB INFO fields are ignored when calculating alternative alleles in tandem repeats".into());
+    }
+    let rn: Vec<String> = match info_true(info, "RN") {
+        Some(v) => v.split(',').map(String::from).collect(),
+        None => vec!["1".into(); typ.to_ascii_uppercase().matches("CNV:TR").count()],
+    };
+    let mut rus: std::collections::VecDeque<&str> = rus.split(',').collect();
+    let mut ruc: std::collections::VecDeque<f64> = ruc.as_deref().unwrap_or("").split(',').filter(|x| !x.is_empty()).map(perl_num).collect();
+    let mut rb: std::collections::VecDeque<f64> = rb.as_deref().unwrap_or("").split(',').filter(|x| !x.is_empty()).map(perl_num).collect();
+    let use_ruc = !ruc.is_empty();
+    let mut oversized = false;
+    let mut repeats: Vec<String> = Vec::new();
+    for records in &rn {
+        if records == "." {
+            continue;
+        }
+        let mut repeat = String::new();
+        for _ in 0..perl_num(records).max(0.0) as i64 {
+            let seq = match rus.pop_front() {
+                Some(".") => "N",
+                Some(x) => x,
+                None => "",
+            };
+            let num = if use_ruc { ruc.pop_front().unwrap_or(0.0) } else { rb.pop_front().unwrap_or(0.0) / seq.len().max(1) as f64 };
+            oversized = seq.len() as f64 * num > max_sv_size as f64;
+            if oversized {
+                break;
+            }
+            repeat.push_str(&seq.repeat(num.max(0.0) as usize));
+        }
+        if oversized {
+            break;
+        }
+        repeats.push(repeat);
+    }
+    if oversized {
+        return None;
+    }
+    Some(format!("{ref_}/{}", repeats.join("/")))
+}
+
+/// Perl's numeric conversion of a string (leading number, else 0).
+fn perl_num(s: &str) -> f64 {
+    let t = s.trim_start();
+    let mut end = 0;
+    let b = t.as_bytes();
+    if end < b.len() && (b[end] == b'+' || b[end] == b'-') {
+        end += 1;
+    }
+    while end < b.len() && (b[end].is_ascii_digit() || b[end] == b'.') {
+        end += 1;
+    }
+    let mut v = t[..end].parse::<f64>().ok();
+    while v.is_none() && end > 0 {
+        end -= 1;
+        v = t[..end].parse::<f64>().ok();
+    }
+    v.unwrap_or(0.0)
 }
 
 pub struct Warn {
@@ -594,6 +671,25 @@ impl InputParser {
             }
             breakends = parse_breakends(&alt);
         }
+        let mut tandem = None;
+        if !so.contains("breakpoint") && so.contains("tandem") {
+            if let Some(svlen) = get("SVLEN") {
+                let mut u: Vec<&str> = Vec::new();
+                for x in svlen.split(',') {
+                    if !u.contains(&x) {
+                        u.push(x);
+                    }
+                }
+                if u.len() > 1 {
+                    w.msgs.push(format!(
+                        "WARNING: found tandem repeats with different references per alternative allele: SVLEN={svlen}; only using reference with largest size"
+                    ));
+                }
+                let m = u.iter().map(|x| perl_num(x)).fold(f64::NEG_INFINITY, f64::max);
+                end = start + m as i64 - 1;
+            }
+            tandem = Some(Box::new(crate::variant::TandemReq { typ: typ.clone(), info: info.clone() }));
+        }
         let cipos = get("CIPOS");
         let ciend = get("CIEND");
         let ci = |v: &Option<String>, idx: usize| v.as_ref().and_then(|s| s.split(',').nth(idx)).and_then(|x| x.parse::<i64>().ok());
@@ -620,9 +716,14 @@ impl InputParser {
                 inner_end: inner_end.or(Some(end)),
                 outer_end: outer_end.or(Some(end)),
                 breakends,
+                tandem,
             }),
             ..Default::default()
         };
+        // tandem repeats are post-processed once their alleles are known
+        if vf.sv.as_ref().is_some_and(|s| s.tandem.is_some()) {
+            return vec![vf];
+        }
         post_process(vec![vf], self.minimal)
     }
 }

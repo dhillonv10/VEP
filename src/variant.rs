@@ -13,6 +13,15 @@ pub struct SvInfo {
     pub outer_end: Option<i64>,
     /// Breakend strings and positions (for BND alleles).
     pub breakends: Vec<Breakend>,
+    /// A tandem repeat whose alleles the runner expands from the reference.
+    pub tandem: Option<Box<TandemReq>>,
+}
+
+/// Parser::VCF tandem-repeat input awaiting its reference sequence.
+#[derive(Clone, Debug, Default)]
+pub struct TandemReq {
+    pub typ: String,
+    pub info: std::collections::BTreeMap<String, Option<String>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -61,6 +70,8 @@ pub struct Vf {
     // --minimal split/rejoin
     pub first: bool,
     pub merge_with: Option<usize>,
+    /// Coordinates of the unsplit record, on the first --minimal piece.
+    pub split_coords: Option<(i64, i64)>,
     pub base_allele_number: usize,
     /// Input sequence number of the original record (for rejoining).
     pub record_id: usize,

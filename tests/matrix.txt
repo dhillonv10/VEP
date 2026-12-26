@@ -36,3 +36,7 @@ sv_overlaps        | sv21.vcf    | --no_stats --overlaps --symbol --numbers --va
 sv_json            | sv21.vcf    | --no_stats --json --symbol --numbers --variant_class --overlaps
 sv_maxsize         | sv21.vcf    | --no_stats --max_sv_size 5000 --pick
 sv_stats           | sv21.vcf    | --stats_text --stats_file STATSFILE.txt --summary
+tr_default         | tr21.vcf    | --no_stats
+tr_vcf             | tr21.vcf    | --no_stats --vcf --hgvs --variant_class --allele_number --uploaded_allele
+tr_json            | tr21.vcf    | --no_stats --json --variant_class
+tr_minimal         | tr21.vcf    | --no_stats --minimal --variant_class

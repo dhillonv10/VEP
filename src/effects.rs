@@ -1431,6 +1431,10 @@ pub struct Options {
     /// The VF is a piece of a --minimal split: VEP's rejoin runs a first
     /// output pass over it whose HGVS calls leave shifted positions behind.
     pub split_piece: bool,
+    /// The unsplit record's coordinates for a --minimal piece: after the
+    /// rejoin VEP resets the transcript variation's cached positions and
+    /// recomputes them from the rejoined (original) feature.
+    pub split_coords: Option<(i64, i64)>,
     pub up: i64,
     pub down: i64,
     /// get_max_shift_length: added to the up/downstream distances.
@@ -1450,6 +1454,7 @@ impl Default for Options {
             shift_3prime: false,
             shift_hgvs: true,
             split_piece: false,
+            split_coords: None,
             up: UPSTREAM_DISTANCE,
             down: DOWNSTREAM_DISTANCE,
             max_shift: 0,
@@ -1566,6 +1571,15 @@ pub fn annotate(
                 }
                 out.cds_position = Some(format_coords(t.c.cds_s, t.c.cds_e));
                 out.protein_position = Some(format_coords(t.c.tl_s, t.c.tl_e));
+            }
+            if let Some((os, oe)) = opts.split_coords.filter(|&c| c != (vs, ve)) {
+                let off = t.vs - vs;
+                let tp = Tva::new_with(tr, sq, os + off, oe + off, &t.ref_vfs, &t.alt_vfs, opts);
+                out.cdna_position = Some(format_coords(tp.c.cdna_s, tp.c.cdna_e));
+                if pre.coding {
+                    out.cds_position = Some(format_coords(tp.c.cds_s, tp.c.cds_e));
+                    out.protein_position = Some(format_coords(tp.c.tl_s, tp.c.tl_e));
+                }
             }
         }
         let offset = shift.map(|s| s.length).unwrap_or(0);

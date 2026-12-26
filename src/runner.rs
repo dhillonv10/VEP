@@ -526,6 +526,65 @@ impl Runner {
         s
     }
 
+    /// Parser::VCF::create_StructuralVariationFeatures, tandem branch:
+    /// tandem repeats whose alleles can be spelled out from RUS/RUC/RB
+    /// become sequence VariationFeatures.
+    fn expand_tandem_repeats(&mut self, vfs: Vec<Vf>, w: &mut Warn) -> Vec<Vf> {
+        let mut out = Vec::with_capacity(vfs.len());
+        for vf in vfs {
+            let Some(req) = vf.sv.as_ref().and_then(|s| s.tandem.as_ref()) else {
+                out.push(vf);
+                continue;
+            };
+            let line = vf.line.clone().unwrap_or_default();
+            let mut ref_ = line.get(3).cloned().unwrap_or_default();
+            let allele_string = if self.genome.is_some() {
+                // a FASTA-backed slice; out-of-range sub-slices keep REF
+                if let Some(seq) = self.chrom_seq(&vf.chr) {
+                    let len = seq.len() as i64;
+                    if vf.start >= 1 && vf.start <= len && vf.end >= vf.start && vf.end <= len {
+                        ref_ = String::from_utf8_lossy(&seq[(vf.start - 1) as usize..vf.end as usize]).into_owned();
+                    }
+                }
+                vcf::expand_tandem_repeat(&req.typ, &req.info, &ref_, self.max_sv_size, w)
+            } else if self.cfg.on("offline") {
+                w.msgs.push(
+                    "WARNING: could not fetch sequence for tandem repeats; consequence calculation for tandem repeats is less precise when using --offline without --fasta\n"
+                        .into(),
+                );
+                None
+            } else {
+                w.msgs.push("WARNING: could not fetch sequence for tandem repeat".into());
+                None
+            };
+            match allele_string {
+                Some(a) => {
+                    let nv = Vf {
+                        chr: vf.chr.clone(),
+                        start: vf.start,
+                        end: vf.end,
+                        strand: 1,
+                        allele_string: a,
+                        variation_name: vf.variation_name.clone(),
+                        line: vf.line.clone(),
+                        line_number: vf.line_number,
+                        record_id: vf.record_id,
+                        ..Default::default()
+                    };
+                    out.extend(crate::variant::post_process(vec![nv], self.cfg.on("minimal")));
+                }
+                None => {
+                    let mut vf = vf;
+                    if let Some(s) = vf.sv.as_mut() {
+                        s.tandem = None;
+                    }
+                    out.extend(crate::variant::post_process(vec![vf], self.cfg.on("minimal")));
+                }
+            }
+        }
+        out
+    }
+
     /// Parser::validate_vf
     fn validate_vf(&mut self, vf: &mut Vf, raw_line: &str) -> bool {
         if vf.variation_name.as_deref().map(|s| s.is_empty()).unwrap_or(true) {
@@ -772,6 +831,7 @@ impl Runner {
                 Ok(v) => v,
                 Err(e) => return Err(e),
             };
+            let vfs = self.expand_tandem_repeats(vfs, &mut w);
             for m in w.msgs.drain(..) {
                 self.warner.warn(&m);
             }
@@ -905,6 +965,9 @@ impl Runner {
                 nv.start = s;
                 nv.end = e;
                 if tmp.is_empty() {
+                    // the rejoin restores the first piece's coordinates, and
+                    // its positions are recomputed from them
+                    nv.split_coords = Some((vf.start, vf.end));
                     nv.original_allele_string = Some(vf.allele_string.clone());
                     nv.original_start = Some(vf.start);
                     nv.original_end = Some(vf.end);
