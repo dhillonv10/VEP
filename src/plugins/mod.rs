@@ -19,6 +19,8 @@ mod tabixmisc;
 mod gwas_go;
 mod subsetvcf;
 mod dbonly;
+mod exonseq;
+mod genetab;
 pub mod tabixdata;
 
 /// Everything a plugin may look at for one VariationFeatureOverlapAllele.
@@ -67,6 +69,11 @@ impl<'a> Pctx<'a> {
     }
     /// (reference TVA peptide, this TVA's peptide)
     pub fn peptides(&self) -> (Option<String>, Option<String>) {
+        if let Some((c, ti)) = self.tr {
+            if let Some(p) = crate::of::plugin_shifted_peptides(self.vf, self.a, c, ti, self.oc) {
+                return p;
+            }
+        }
         match self.a.r.amino_acids.as_deref() {
             Some(aa) => match aa.split_once('/') {
                 Some((r, a)) => (Some(r.to_string()), Some(a.to_string())),
@@ -139,6 +146,11 @@ pub trait Plugin: Send + Sync {
         vec!["VariationFeature"]
     }
     fn run(&self, p: &Pctx, line: &Hash) -> Out;
+    /// The plugin's run calls must come one at a time, in output order
+    /// (VEP plugins that turn --fork off).
+    fn sequential(&self) -> bool {
+        false
+    }
 }
 
 /// `$self->{config}->{assembly}` as a plugin's new() sees it: VEP creates
@@ -202,6 +214,8 @@ fn registry() -> Vec<(&'static str, Ctor)> {
     r.extend(gwas_go::registry());
     r.extend(subsetvcf::registry());
     r.extend(dbonly::registry());
+    r.extend(exonseq::registry());
+    r.extend(genetab::registry());
     r
 }
 

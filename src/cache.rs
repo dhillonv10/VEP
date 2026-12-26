@@ -423,7 +423,14 @@ fn convert_transcript(st: &Store, t: Id, chr: &str) -> Option<Transcript> {
         for &e in arr {
             let e = st.deref(e);
             let (Some(s), Some(en)) = (st.get_int(e, "start"), st.get_int(e, "end")) else { continue };
-            exons.push(Exon { start: s, end: en, phase: st.get_int(e, "phase").unwrap_or(-1) as i32, cdna_start: 0, cdna_end: 0 });
+            exons.push(Exon {
+                start: s,
+                end: en,
+                phase: st.get_int(e, "phase").unwrap_or(-1) as i32,
+                cdna_start: 0,
+                cdna_end: 0,
+                id: opt_str(st, e, "stable_id").map(|x| x.into_boxed_str()),
+            });
             exon_ids.push(e);
         }
     }

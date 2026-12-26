@@ -623,6 +623,44 @@ fn annotate_sv_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
 }
 
 /// The n-th TVA::hgvs_protein call on an annotated allele (for plugins).
+/// The translation coordinates the n-th hgvs_protein call leaves on the
+/// TranscriptVariation: those of the HGVS-shifted variant.
+pub fn plugin_hgvs_translation_coords(vf: &Vf, a: &Ann, ctx: &ChromCtx, ti: usize, oc: &OutCfg, n: usize) -> (Option<i64>, Option<i64>) {
+    let tr = &ctx.index.transcripts[ti];
+    let fwd = |s: &str| if vf.strand < 0 && s != "-" { crate::seq::revcomp(s) } else { s.to_string() };
+    let ref_seq = raw_alleles(vf)[0].0.clone();
+    let so_class = vf.class_so_term();
+    let var_class = crate::vcf::var_class_display(&so_class);
+    let opts = Options { shift_3prime: oc.shift_3prime, shift_hgvs: oc.shift_hgvs, up: oc.up, down: oc.down, vf_strand: vf.strand, ..Options::default() };
+    let shift = if oc.shift_hgvs || oc.shift_3prime {
+        a.shift.clone().or_else(|| genomic_shift(ctx.seq, vf.start, vf.end, &fwd(&ref_seq), &fwd(&a.allele), var_class, tr.strand))
+    } else {
+        None
+    };
+    crate::effects::hgvs_call_translation_coords(tr, ctx.seq, vf.start, vf.end, &fwd(&ref_seq), &fwd(&a.allele), var_class, shift.as_ref(), &opts, n)
+        .unwrap_or((a.r.translation_start, a.r.translation_end))
+}
+
+/// The peptides a plugin sees when the output's hgvs_protein already ran
+/// with a 3' shift: None when they are still the unshifted ones.
+pub fn plugin_shifted_peptides(vf: &Vf, a: &Ann, ctx: &ChromCtx, ti: usize, oc: &OutCfg) -> Option<(Option<String>, Option<String>)> {
+    if !oc.hgvsp || a.r.hgvsp.is_none() || !(oc.shift_hgvs || oc.shift_3prime) {
+        return None;
+    }
+    let tr = &ctx.index.transcripts[ti];
+    let sq = ctx.tr_seqs(ti);
+    let fwd = |s: &str| if vf.strand < 0 && s != "-" { crate::seq::revcomp(s) } else { s.to_string() };
+    let ref_seq = raw_alleles(vf)[0].0.clone();
+    let so_class = vf.class_so_term();
+    let var_class = crate::vcf::var_class_display(&so_class);
+    let shift = a.shift.clone().or_else(|| genomic_shift(ctx.seq, vf.start, vf.end, &fwd(&ref_seq), &fwd(&a.allele), var_class, tr.strand))?;
+    if shift.length == 0 {
+        return None;
+    }
+    let opts = Options { shift_hgvs: oc.shift_hgvs, shift_3prime: oc.shift_3prime, up: oc.up, down: oc.down, vf_strand: vf.strand, ..Options::default() };
+    Some(crate::effects::shifted_peptides(tr, &sq, vf.start, vf.end, &fwd(&ref_seq), &fwd(&a.allele), var_class, &shift, &opts))
+}
+
 pub fn plugin_hgvs_protein(vf: &Vf, a: &Ann, ctx: &ChromCtx, ti: usize, oc: &OutCfg, n: usize, one_letter: bool) -> Option<String> {
     if a.is_reference || vf.is_sv() {
         return None;

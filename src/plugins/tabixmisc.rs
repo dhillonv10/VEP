@@ -1282,7 +1282,7 @@ impl Plugin for Mastermind {
         let tl_s = r.translation_start;
         let tl_e = r.translation_end;
         let aa_string = p.pep_allele_string();
-        let is_intron = r.in_intron;
+        let is_intron = r.intron_number.is_some();
         let has_cdna = r.cdna_start.is_some();
         let (utr5, utr3) = match &t.coding {
             Some(c) => (c.cdna_coding_start > 1, c.cdna_coding_end < t.length),

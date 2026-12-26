@@ -284,3 +284,13 @@ pl_nearestgene     | tiny.vcf | --no_stats --plugin NearestGene,limit=2
 pl_nearestgene_bad | tiny.vcf | --no_stats --plugin NearestGene,both_directions
 pl_samecodon       | tiny.vcf | --no_stats --plugin SameCodon
 h_nearestgene      | mixed21.vcf | --no_stats --plugin NearestGene | h21
+pl_nearestexon     | mixed21.vcf | --no_stats --plugin NearestExonJB
+pl_nearestexon_vcf | mixed21.vcf | --no_stats --vcf --plugin NearestExonJB,max_range=50
+h_nearestexon      | mixed21.vcf | --no_stats --plugin NearestExonJB | h21
+h_nearestexon_intr | mixed21.vcf | --no_stats --plugin NearestExonJB,intronic=1 | h21
+h_nearestexon_json | mixed21.vcf | --no_stats --json --plugin NearestExonJB,intronic=1,max_range=100000 | h21
+pl_nearestexon_bad | tiny.vcf | --no_stats --plugin NearestExonJB,intronic
+pl_proteinseqs     | mixed21.vcf | --no_stats --plugin ProteinSeqs,reference=RUNDIR/ref.fa,mutated=RUNDIR/mut.fa
+h_proteinseqs      | mixed21.vcf | --no_stats --fork 2 --plugin ProteinSeqs,RUNDIR/r.fa,RUNDIR/m.fa | h21
+h_proteinseqs_hgvs | mixed21.vcf | --no_stats --hgvs --plugin ProteinSeqs,RUNDIR/r.fa,RUNDIR/m.fa | h21
+pl_proteinseqs_bad | tiny.vcf | --no_stats --plugin ProteinSeqs,reference=RUNDIR/none/r.fa

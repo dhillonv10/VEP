@@ -402,7 +402,7 @@ fn build_transcript(
         for c in here {
             ordered.push((c, ei));
         }
-        model_exons.push(Exon { start: e.start, end: e.end, phase, cdna_start: 0, cdna_end: 0 });
+        model_exons.push(Exon { start: e.start, end: e.end, phase, cdna_start: 0, cdna_end: 0, id: None });
     }
 
     let gene_id = a

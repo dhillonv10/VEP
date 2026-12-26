@@ -347,8 +347,8 @@ pub struct TvaOut {
     pub allele_override: Option<String>,
     pub exon: Option<String>,
     pub intron: Option<String>,
-    /// TranscriptVariation::intron_number is defined
-    pub in_intron: bool,
+    /// TranscriptVariation::intron_number, whether or not --numbers is on
+    pub intron_number: Option<String>,
     pub cdna_position: Option<String>,
     pub cds_position: Option<String>,
     pub protein_position: Option<String>,
@@ -1636,7 +1636,7 @@ pub fn annotate(
     out.cds_end = t.c.cds_e;
     if pre.intron {
         let n = t.numbers(false);
-        out.in_intron = n.is_some();
+        out.intron_number = n.clone();
         if opts.numbers {
             out.intron = n;
         }
@@ -1742,11 +1742,33 @@ pub fn hgvs_protein_call(
     t.remove_hgvsp_version = opts.remove_hgvsp_version;
     t.vf_strand = opts.vf_strand;
     t.one_letter.set(one_letter);
+    match hgvs_call_state(tr, chrom, vs, ve, ref_fwd, alt_fwd, var_class, first_shift, opts, n) {
+        None => t.hgvs_protein_at(first_shift, var_class, None, first_shift),
+        Some((cur, state)) => {
+            t.hgvs_state = Some(state);
+            t.hgvs_protein_at(Some(&cur), var_class, None, Some(&cur))
+        }
+    }
+}
+
+/// The shift the n-th hgvs_protein call on an allele works with, and the
+/// (alt, ref) alleles it sees, when it differs from the first call's.
+#[allow(clippy::too_many_arguments)]
+fn hgvs_call_state(
+    tr: &Transcript,
+    chrom: &[u8],
+    vs: i64,
+    ve: i64,
+    ref_fwd: &str,
+    alt_fwd: &str,
+    var_class: &str,
+    first_shift: Option<&Shift>,
+    opts: &Options,
+    n: usize,
+) -> Option<(Shift, (String, String))> {
     let shift1 = first_shift.filter(|s| s.length != 0);
     let repeat = n > 0 && !opts.shift_3prime && opts.vf_strand == 1 && (var_class == "deletion" || var_class == "insertion");
-    let Some(sh1) = shift1.filter(|_| repeat) else {
-        return t.hgvs_protein_at(first_shift, var_class, None, first_shift);
-    };
+    let sh1 = shift1.filter(|_| repeat)?;
     let len = alt_fwd.len() as i64;
     let rot = (if tr.strand == -1 { len - sh1.length } else { sh1.length }).max(0);
     let alt_state = if alt_fwd == "-" { alt_fwd.to_string() } else { rotate_left(alt_fwd, rot) };
@@ -1758,8 +1780,34 @@ pub fn hgvs_protein_call(
             cur = sh;
         }
     }
-    t.hgvs_state = Some((alt_state, shifted_ref(&cur)));
-    t.hgvs_protein_at(Some(&cur), var_class, None, Some(&cur))
+    let r = shifted_ref(&cur);
+    Some((cur, (alt_state, r)))
+}
+
+/// The translation coordinates the n-th hgvs_protein call leaves on the
+/// TranscriptVariation.
+#[allow(clippy::too_many_arguments)]
+pub fn hgvs_call_translation_coords(
+    tr: &Transcript,
+    chrom: &[u8],
+    vs: i64,
+    ve: i64,
+    ref_fwd: &str,
+    alt_fwd: &str,
+    var_class: &str,
+    first_shift: Option<&Shift>,
+    opts: &Options,
+    n: usize,
+) -> Option<(Option<i64>, Option<i64>)> {
+    let len = match hgvs_call_state(tr, chrom, vs, ve, ref_fwd, alt_fwd, var_class, first_shift, opts, n) {
+        Some((cur, _)) => cur.length,
+        None => first_shift.map(|s| s.length).unwrap_or(0),
+    };
+    if len == 0 {
+        return None;
+    }
+    let off = tr.strand * len;
+    Some(crate::transcript::first_last(&tr.genomic2pep(vs + off, ve + off)))
 }
 
 /// VEP's rejoin of --minimal split variants renders every piece once before
@@ -1812,6 +1860,28 @@ fn second_pass_positions(
         (Some(a), Some(r)) => Some(if r != a { format!("{r}/{a}") } else { a.to_string() }),
         _ => None,
     };
+}
+
+/// The (ref, alt) peptides an allele holds after hgvs_protein deleted and
+/// recomputed them at the 3' shifted position.
+#[allow(clippy::too_many_arguments)]
+pub fn shifted_peptides(
+    tr: &Transcript,
+    sq: &TrSeqs,
+    vs: i64,
+    ve: i64,
+    ref_vfs: &str,
+    alt_vfs: &str,
+    var_class: &str,
+    sh: &Shift,
+    opts: &Options,
+) -> (Option<String>, Option<String>) {
+    let off = sh.length * tr.strand;
+    let orig = if var_class == "deletion" { ref_vfs } else { alt_vfs };
+    let rotated = if tr.strand == -1 && sh.length > orig.len() as i64 { orig.to_string() } else { sh.shifted_allele.clone() };
+    let (r, a) = if var_class == "deletion" { (rotated, alt_vfs.to_string()) } else { (ref_vfs.to_string(), rotated) };
+    let ts = Tva::new_with(tr, sq, vs + off, ve + off, &r, &a, opts);
+    (ts.ref_pep.clone().filter(|s| !s.is_empty()), ts.alt_pep.clone().filter(|s| !s.is_empty()))
 }
 
 pub struct HgvsCtx<'a> {

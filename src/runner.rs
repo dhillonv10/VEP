@@ -734,6 +734,8 @@ impl Runner {
         for w in plugin_warns {
             warner.warn(&w);
         }
+        // ProteinSeqs and the like turn forking off
+        let threads = if plugin_set.plugins.iter().any(|p| p.sequential()) { 1 } else { threads };
         // a plugin that wants regulatory or motif features turns --regulatory on
         let wants_reg = plugin_set.plugins.iter().any(|p| {
             p.feature_types().iter().any(|t| {

@@ -13,6 +13,8 @@ pub struct Exon {
     pub phase: i32,
     pub cdna_start: i64,
     pub cdna_end: i64,
+    /// stable_id (cache exons; GFF/GTF exons have none in VEP)
+    pub id: Option<Box<str>>,
 }
 
 #[derive(Clone, Debug)]
@@ -338,7 +340,7 @@ mod tests {
             has_frameshift_intron: false, codon_table: 1, first_exon_phase: -1, length: 0, cache: None,
         };
         let ex = [(100, 199), (300, 400)];
-        t.exons = ex.iter().map(|&(s, e)| Exon { start: s, end: e, phase: -1, cdna_start: 0, cdna_end: 0 }).collect();
+        t.exons = ex.iter().map(|&(s, e)| Exon { start: s, end: e, phase: -1, cdna_start: 0, cdna_end: 0, id: None }).collect();
         if strand == -1 {
             t.exons.reverse();
         }

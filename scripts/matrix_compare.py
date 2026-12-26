@@ -27,11 +27,45 @@ DROP = re.compile(
 )
 
 
+# plugin values that join Perl hash keys: compared as sets of items
+SET_KEYS = ("NearestExonJB",)
+SET_RE = re.compile(r"\b(%s)=([^;\t]+)" % "|".join(SET_KEYS))
+
+
+def set_norm(line):
+    return SET_RE.sub(lambda m: m.group(1) + "=" + ",".join(sorted(m.group(2).split(","))), line)
+
+
 def load(path):
     if not os.path.exists(path):
         return None
     with open(path) as f:
-        return [l.rstrip("\n") for l in f if not DROP.match(l)]
+        return [set_norm(l.rstrip("\n")) for l in f if not DROP.match(l)]
+
+
+def json_set_norm(o):
+    if isinstance(o, dict):
+        return {k: (",".join(sorted(v.split(","))) if k.lower() in [x.lower() for x in SET_KEYS] and isinstance(v, str) else json_set_norm(v)) for k, v in o.items()}
+    if isinstance(o, list):
+        return [json_set_norm(x) for x in o]
+    return o
+
+
+def rundir_diffs(name):
+    """Files a plugin wrote to RUNDIR: the same names and contents (bgzipped
+    files compared decompressed; indexes skipped)."""
+    import gzip
+    td, rd = os.path.join(T, name + ".d"), os.path.join(R, name + ".d")
+    if not os.path.isdir(td):
+        return None
+    tf = sorted(f for f in os.listdir(td) if not f.endswith((".tbi", ".csi")))
+    rf = sorted(f for f in os.listdir(rd) if not f.endswith((".tbi", ".csi"))) if os.path.isdir(rd) else []
+    bad = sorted(set(tf) ^ set(rf))
+    for f in set(tf) & set(rf):
+        rd_ = (lambda p: gzip.open(p).read()) if f.endswith(".gz") else (lambda p: open(p, "rb").read())
+        if rd_(os.path.join(td, f)) != rd_(os.path.join(rd, f)):
+            bad.append(f)
+    return bad
 
 
 def zyg_norm(line):
@@ -104,8 +138,8 @@ def compare_json(t, r):
     diffs = []
     n = max(len(t), len(r))
     for i in range(n):
-        a = json.loads(t[i]) if i < len(t) else None
-        b = json.loads(r[i]) if i < len(r) else None
+        a = json_set_norm(json.loads(t[i])) if i < len(t) else None
+        b = json_set_norm(json.loads(r[i])) if i < len(r) else None
         if a != b:
             diffs.append((i, json_canon(a), json_canon(b)))
     return len(t), diffs
@@ -227,8 +261,11 @@ def main():
                         if a != b:
                             print(f"   stats {i}\n     T: {str(a)[:3000]}\n     R: {str(b)[:3000]}")
                             break
-        status = "OK" if not d and not wd else "DIFF"
-        if d or wd:
+        files_bad = rundir_diffs(name)
+        if files_bad is not None:
+            extra += " files:" + ("OK" if not files_bad else "DIFF(" + ",".join(files_bad) + ")")
+        status = "OK" if not d and not wd and not files_bad else "DIFF"
+        if d or wd or files_bad:
             total_bad += 1
         known_s = f" known={nk}" if nk else ""
         print(f"{name:20s} {status:4s} lines={n} diffs={len(d)}{known_s} warn_diffs={sum(wd.values())}{extra}")
