@@ -19,6 +19,8 @@ pub fn registry() -> Vec<(&'static str, super::Ctor)> {
         ("Mastermind", mastermind),
         ("MaveDB", mavedb),
         ("SpliceVault", splicevault),
+        ("OpenTargets", opentargets),
+        ("IntAct", intact),
     ]
 }
 
@@ -1695,6 +1697,411 @@ impl Plugin for SpliceVault {
             });
             res.push(("SpliceVault_top_events".into(), conv));
             return Out::Fields(vec![("SpliceVault".into(), V::H(res))]);
+        }
+        Out::none()
+    }
+}
+
+// ----------------------------------------------------------- OpenTargets
+
+struct OpenTargets {
+    src: TabixSource<KeyedRec>,
+    colnames: Vec<String>,
+    cols: Vec<String>,
+    base: String,
+    json: bool,
+}
+
+fn opentargets(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let h = params_to_hash(&params)?;
+    let Some(file) = h.get("file").cloned() else {
+        return Err("\n  ERROR: No file specified\nTry using 'file=path/to/data.tsv.bz'\n".into());
+    };
+    let mut src = TabixSource::open(&[file.clone()])?.no_expand();
+    src.user_params(&h);
+    // `tabix -H`: the header lines only
+    let last = src.files[0].header.last().cloned().unwrap_or_default();
+    let last = regex::Regex::new(r"(^#|\n$)").unwrap().replace_all(&last, "").into_owned();
+    let colnames: Vec<String> = perl_split_tab(&last).into_iter().skip(4).collect();
+    let spec = h.get("cols").filter(|c| crate::perl::truthy(Some(c))).cloned().unwrap_or_else(|| "l2g:geneId".into());
+    let cols: Vec<String> = if spec == "all" {
+        colnames.clone()
+    } else {
+        let mut parts: Vec<String> = spec.split(':').map(String::from).collect();
+        while parts.last().is_some_and(|x| x.is_empty()) {
+            parts.pop();
+        }
+        let invalid: Vec<String> = parts
+            .iter()
+            .filter(|c| {
+                let re = regex::Regex::new(&format!("^{c}$")).ok();
+                !colnames.iter().any(|n| re.as_ref().map(|r| r.is_match(n)).unwrap_or(n == *c))
+            })
+            .cloned()
+            .collect();
+        if !invalid.is_empty() {
+            return Err(format!("\n  ERROR: The following columns were not found in file header: {}\n", invalid.join(", ")));
+        }
+        parts
+    };
+    let pre = |v: Vec<String>| -> Vec<String> {
+        let re = regex::Regex::new("^OpenTargets_").unwrap();
+        v.into_iter().map(|c| if re.is_match(&c) { c } else { format!("OpenTargets_{c}") }).collect()
+    };
+    Ok(Box::new(OpenTargets {
+        src,
+        colnames: pre(colnames),
+        cols: pre(cols),
+        base: file.rsplit('/').next().unwrap_or(&file).to_string(),
+        json: cfg.s("output_format") == Some("json") || cfg.on("json") || cfg.on("rest"),
+    }))
+}
+
+impl Plugin for OpenTargets {
+    fn name(&self) -> &str {
+        "OpenTargets"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        let d = format!("column from {}", self.base);
+        let mut out: Vec<(String, String)> = Vec::new();
+        for c in &self.cols {
+            let v = if c == "OpenTargets_l2g" {
+                format!("Locus-to-gene (L2G) scores to predict causal genes at GWAS loci; {d}")
+            } else if self.colnames.contains(c) {
+                d.clone()
+            } else {
+                String::new()
+            };
+            out.retain(|(k, _)| k != c);
+            out.push((c.clone(), v));
+        }
+        out
+    }
+    fn feature_types(&self) -> Vec<&'static str> {
+        vec!["Feature", "Intergenic"]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let colnames = self.colnames.clone();
+        let parse = move |l: &str, _: &TabixFile| -> Option<KeyedRec> {
+            let v: Vec<&str> = l.split('\t').collect();
+            let g = |i: usize| v.get(i).copied().unwrap_or("").to_string();
+            let (mut start, mut r, mut a) = (crate::perl::num(&g(1)) as i64, g(2), g(3));
+            if a.len() != r.len() && r.get(..1) == a.get(..1) {
+                start += 1;
+                r = r.get(1..).unwrap_or("").to_string();
+                a = a.get(1..).unwrap_or("").to_string();
+                if r.is_empty() {
+                    r = "-".into();
+                }
+                if a.is_empty() {
+                    a = "-".into();
+                }
+            }
+            let mut result: Vec<(String, V)> = Vec::new();
+            for (i, c) in colnames.iter().enumerate() {
+                let val = v.get(i + 4).map(|x| V::S(x.to_string())).unwrap_or(V::Undef);
+                match result.iter_mut().find(|(k, _)| k == c) {
+                    Some(e) => e.1 = val,
+                    None => result.push((c.clone(), val)),
+                }
+            }
+            Some(KeyedRec { start, end: crate::perl::num(&g(1)) as i64, r, alt: a, id: String::new(), result })
+        };
+        let vf = p.vf;
+        let data = match self.src.get_data(&vf.chr, vf.start - 2, vf.end, None, &parse) {
+            Ok(d) => d,
+            Err(e) => return Out::Die(e),
+        };
+        let mut lists: Vec<(String, Vec<String>)> = Vec::new();
+        let mut json: Vec<V> = Vec::new();
+        for d in &data {
+            if !p.vf_matches(&d.r, &d.alt, d.start) {
+                continue;
+            }
+            let res: Vec<(String, V)> = self
+                .cols
+                .iter()
+                .map(|c| (c.clone(), d.result.iter().find(|(k, _)| k == c).map(|(_, v)| v.clone()).unwrap_or(V::Undef)))
+                .collect();
+            if self.json {
+                json.push(V::H(res));
+                continue;
+            }
+            for (k, v) in res {
+                let s = match v {
+                    V::S(s) if crate::perl::truthy(Some(&s)) => s,
+                    _ => "NA".to_string(),
+                };
+                match lists.iter_mut().find(|(x, _)| *x == k) {
+                    Some(e) => e.1.push(s),
+                    None => lists.push((k, vec![s])),
+                }
+            }
+        }
+        if self.json {
+            if json.is_empty() {
+                return Out::none();
+            }
+            return Out::Fields(vec![("OpenTargets".into(), V::A(json))]);
+        }
+        Out::Fields(lists.into_iter().map(|(k, v)| (k, V::L(v))).collect())
+    }
+}
+
+// ---------------------------------------------------------------- IntAct
+
+const INTACT_FIELDS: [&str; 15] = [
+    "feature_ac",
+    "feature_short_label",
+    "feature_range",
+    "original_sequence",
+    "resulting_sequence",
+    "feature_type",
+    "feature_annotation",
+    "ap_ac",
+    "ap_symbol",
+    "ap_full_name",
+    "ap_organism",
+    "interaction_participants",
+    "pmid",
+    "figure_legend",
+    "interaction_ac",
+];
+
+struct IntAct {
+    src: TabixSource<KeyedRec>,
+    mutation_file: String,
+    mutations: std::sync::OnceLock<Result<Vec<String>, String>>,
+    selected: Vec<&'static str>,
+    tax_id: &'static str,
+    vcf: bool,
+    json: bool,
+}
+
+fn intact(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let h = params_to_hash(&params)?;
+    let Some(mutation_file) = h.get("mutation_file").cloned() else {
+        return Err("ERROR: mutation_file is not specified which is a mandatory parameter\n".into());
+    };
+    let Some(mapping) = h.get("mapping_file").cloned() else {
+        return Err("ERROR: mapping_file is not specified which is a mandatory parameter\n".into());
+    };
+    let mut src = TabixSource::open(&[mapping])?.no_expand();
+    src.user_params(&h);
+    let t = |k: &str| h.get(k).is_some_and(|v| crate::perl::truthy(Some(v)));
+    let all = t("all");
+    let mut selected = vec!["interaction_ac"];
+    if !h.contains_key("minimal") || all {
+        selected.push("feature_type");
+    }
+    for f in ["feature_ac", "feature_short_label", "feature_annotation", "ap_ac", "interaction_participants", "pmid"] {
+        if t(f) || all {
+            selected.push(f);
+        }
+    }
+    let tax_id = match cfg.str_or("species", "") {
+        "homo_sapiens" => "9606",
+        "mus_musculus" => "10090",
+        "rattus_norvegicus" => "10116",
+        "gallus_gallus_gca000002315v5" => "9031",
+        "saccharomyces_cerevisiae" => "559292",
+        "arabidopsis_thaliana" => "3702",
+        "drosophila_melanogaster" => "7227",
+        _ => return Err("ERROR: could not get species taxonomy id\n".into()),
+    };
+    Ok(Box::new(IntAct {
+        src,
+        mutation_file,
+        mutations: std::sync::OnceLock::new(),
+        selected,
+        tax_id,
+        vcf: cfg.s("output_format") == Some("vcf") || cfg.on("vcf"),
+        json: cfg.s("output_format") == Some("json") || cfg.on("json") || cfg.on("rest"),
+    }))
+}
+
+const INTACT_DESC: [(&str, &str); 8] = [
+    ("feature_ac", "Feature AC - Accession number for that particular mutation feature; "),
+    ("feature_short_label", "Feature short label - Human-readable short label summarizing the amino acid changes and their positions (HGVS compliant); "),
+    ("feature_type", "Feature type - Mutation type following the PSI-MI controlled vocabularies; "),
+    ("feature_annotation", "Feature annotation - Specific comments about the feature that can be of interest; "),
+    ("ap_ac", "Affected protein AC - Affected protein identifier (preferably UniProtKB accession, if available); "),
+    ("interaction_participants", "Interaction participants- Identifiers for all participants in the affected interaction along with their species and molecule type between brackets; "),
+    ("pmid", "PubMedID - Reference to the publication where the interaction evidence was reported; "),
+    ("interaction_ac", "Interaction AC - Interaction accession within IntAct databases; "),
+];
+
+impl IntAct {
+    fn sel(&self, f: &str) -> bool {
+        self.selected.contains(&f)
+    }
+    /// The mutation file's lines (VEP rereads it for every lookup).
+    fn mutation_lines(&self) -> Result<&Vec<String>, String> {
+        self.mutations
+            .get_or_init(|| {
+                let txt = std::fs::read(&self.mutation_file).map_err(|_| format!("ERROR: couldn't open file {}\n", self.mutation_file))?;
+                let txt = String::from_utf8_lossy(&txt).into_owned();
+                Ok(txt.split_inclusive('\n').map(String::from).collect())
+            })
+            .as_ref()
+            .map_err(|e| e.clone())
+    }
+    fn parse(&self, line: &str) -> Vec<(&'static str, Option<String>)> {
+        let parts: Vec<&str> = line.split('\t').collect();
+        let mut out: Vec<(&'static str, Option<String>)> = INTACT_FIELDS.iter().enumerate().map(|(i, f)| (*f, parts.get(i).map(|x| x.to_string()))).collect();
+        for (f, v) in out.iter_mut() {
+            let Some(val) = v.as_mut() else { continue };
+            if *f == "interaction_participants" && val.contains(['(', ')', '|']) {
+                *val = val.split('|').map(|x| x.split('(').next().unwrap_or("").to_string()).collect::<Vec<_>>().join(" and ");
+            }
+            if *f == "feature_type" && val.contains(['(', ')']) {
+                *val = regex::Regex::new(r"\([^)]+\)").unwrap().replace_all(val, "").into_owned();
+            }
+        }
+        out
+    }
+}
+
+fn chomp(s: &str) -> String {
+    s.strip_suffix('\n').unwrap_or(s).to_string()
+}
+
+impl Plugin for IntAct {
+    fn name(&self) -> &str {
+        "IntAct"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        let mut main = "Molecular interaction data from IntAct database. Output may contain multiple interaction data separated by ,. Fields in each interaction data are separated by |. Output field includes: ".to_string();
+        let mut out = Vec::new();
+        for f in INTACT_FIELDS {
+            if !self.sel(f) || f == "ap_organism" {
+                continue;
+            }
+            let d = INTACT_DESC.iter().find(|(k, _)| *k == f).map(|(_, d)| *d).unwrap_or("");
+            if self.vcf {
+                out.push((format!("IntAct_{f}"), d.to_string()));
+            } else {
+                main.push_str(d);
+            }
+        }
+        if !self.vcf {
+            out.push(("IntAct".into(), main));
+        }
+        out
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let Some(hgvs) = p.hgvs_protein_call(false).filter(|h| !h.is_empty() && h != "0") else { return Out::none() };
+        let vf = p.vf;
+        let parse = |l: &str, _: &TabixFile| -> Option<KeyedRec> {
+            let v: Vec<&str> = l.split('\t').collect();
+            let g = |i: usize| v.get(i).copied().unwrap_or("").to_string();
+            Some(KeyedRec { start: crate::perl::num(&g(1)) as i64, end: crate::perl::num(&g(2)) as i64, r: g(3), alt: String::new(), id: g(6), result: vec![] })
+        };
+        let data = match self.src.get_data(&vf.chr, vf.start - 2, vf.end, None, &parse) {
+            Ok(d) => d,
+            Err(e) => return Out::Die(e),
+        };
+        let hgvs_des = hgvs.split(':').nth(1).unwrap_or("").to_string();
+        for d in &data {
+            let mut it = d.id.split(':');
+            let id_ref = it.next().unwrap_or("").to_string();
+            let id_des = it.next().unwrap_or("").to_string();
+            if id_des != hgvs_des {
+                continue;
+            }
+            // _match_id
+            let id_des = id_des.replacen("p.", "", 1);
+            let Ok(re) = regex::Regex::new(&id_des) else { return Out::Die(format!("Invalid regex: {id_des}\n")) };
+            let lines = match self.mutation_lines() {
+                Ok(l) => l,
+                Err(e) => return Out::Die(e),
+            };
+            let pdot = regex::Regex::new(r"p\.").unwrap();
+            let mut matches: Vec<&String> = Vec::new();
+            for l in lines {
+                let f: Vec<&str> = l.split('\t').collect();
+                let r = f.get(8).copied().unwrap_or("");
+                let des = f.get(1).and_then(|x| x.split(':').nth(1)).unwrap_or("");
+                if r.is_empty() || des.is_empty() || des == "0" {
+                    continue;
+                }
+                let des = pdot.replacen(des, 1, "").into_owned();
+                if re.is_match(&des) && r == id_ref {
+                    matches.push(l);
+                }
+            }
+            // _remove_duplicates
+            let mut taken: HashMap<&str, Vec<String>> = HashMap::new();
+            let mut uniq: Vec<Vec<(&'static str, Option<String>)>> = Vec::new();
+            for l in matches {
+                let pd = self.parse(l);
+                let org = pd.iter().find(|(k, _)| *k == "ap_organism").and_then(|(_, v)| v.clone()).unwrap_or_default();
+                let tax = org.split('-').next().unwrap_or("").to_string();
+                let tax = regex::Regex::new(r"^\s+|\s+$").unwrap().replacen(&tax, 1, "").into_owned();
+                if tax != self.tax_id {
+                    continue;
+                }
+                let mut unique = false;
+                for (k, v) in &pd {
+                    if !self.sel(k) {
+                        continue;
+                    }
+                    let val = chomp(v.as_deref().unwrap_or(""));
+                    let t = taken.entry(k).or_default();
+                    if !t.iter().any(|x| x.contains(&val)) {
+                        t.push(val);
+                        unique = true;
+                    }
+                }
+                if unique {
+                    uniq.push(pd);
+                }
+            }
+            // _filter_fields
+            let mut arr: Vec<V> = Vec::new();
+            let mut hash: Vec<(String, V)> = Vec::new();
+            let mut text: Option<String> = None;
+            for m in &uniq {
+                let mut s: Option<String> = None;
+                for f in INTACT_FIELDS {
+                    if !self.sel(f) {
+                        continue;
+                    }
+                    let val = chomp(m.iter().find(|(k, _)| *k == f).and_then(|(_, v)| v.as_deref()).unwrap_or(""));
+                    if self.json {
+                        hash.retain(|(k, _)| k != f);
+                        hash.push((f.to_string(), V::S(val)));
+                    } else if self.vcf {
+                        let k = format!("IntAct_{f}");
+                        match hash.iter_mut().find(|(x, _)| *x == k) {
+                            Some((_, V::S(prev))) if crate::perl::truthy(Some(prev)) => *prev = format!("{prev},{val}"),
+                            Some(e) => e.1 = V::S(val),
+                            None => hash.push((k, V::S(val))),
+                        }
+                    } else {
+                        s = Some(match s {
+                            Some(x) if crate::perl::truthy(Some(&x)) => format!("{x}|{val}"),
+                            _ => val,
+                        });
+                    }
+                }
+                if self.json {
+                    arr.push(V::H(hash.clone()));
+                } else if !self.vcf {
+                    let s = s.unwrap_or_default();
+                    text = Some(match text {
+                        Some(x) if crate::perl::truthy(Some(&x)) => format!("{x},{s}"),
+                        _ => s,
+                    });
+                }
+            }
+            if self.json {
+                return Out::Fields(vec![("IntAct".into(), V::A(arr))]);
+            }
+            if let Some(t) = text {
+                hash.push(("IntAct".into(), V::S(t)));
+            }
+            return Out::Fields(hash);
         }
         Out::none()
     }

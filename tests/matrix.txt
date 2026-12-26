@@ -218,3 +218,13 @@ pl_mavedb_json     | mixed21.vcf | --no_stats --json --plugin MaveDB,file=plugin
 pl_mavedb_bad      | mixed21.vcf | --no_stats --plugin MaveDB,file=plugins/mavedb.tsv.gz,cols=score:nope:bad
 pl_splicevault     | mixed21.vcf | --no_stats --plugin SpliceVault,file=plugins/splicevault.tsv.gz
 pl_splicevault_json | mixed21.vcf | --no_stats --json --plugin SpliceVault,file=plugins/splicevault.tsv.gz
+pl_opentargets     | mixed21.vcf | --no_stats --plugin OpenTargets,file=plugins/opentargets.tsv.gz
+pl_opentargets_all | mixed21.vcf | --no_stats --tab --plugin OpenTargets,file=plugins/opentargets.tsv.gz,cols=all
+pl_opentargets_json | mixed21.vcf | --no_stats --json --plugin OpenTargets,file=plugins/opentargets.tsv.gz,cols=l2g:studyId
+pl_opentargets_bad | mixed21.vcf | --no_stats --plugin OpenTargets,file=plugins/opentargets.tsv.gz,cols=l2g:nope
+pl_intact          | mixed21.vcf | --no_stats --plugin IntAct,mutation_file=plugins/intact_mutations.tsv,mapping_file=plugins/intact_map.tsv.gz
+pl_intact_all      | mixed21.vcf | --no_stats --plugin IntAct,mutation_file=plugins/intact_mutations.tsv,mapping_file=plugins/intact_map.tsv.gz,all=1
+pl_intact_min      | mixed21.vcf | --no_stats --vcf --plugin IntAct,mutation_file=plugins/intact_mutations.tsv,mapping_file=plugins/intact_map.tsv.gz,minimal=1,pmid=1,ap_ac=1
+pl_intact_json     | mixed21.vcf | --no_stats --json --plugin IntAct,mutation_file=plugins/intact_mutations.tsv,mapping_file=plugins/intact_map.tsv.gz,feature_ac=1,interaction_participants=1
+pl_intact_hgvs     | mixed21.vcf | --no_stats --hgvs --plugin IntAct,mutation_file=plugins/intact_mutations.tsv,mapping_file=plugins/intact_map.tsv.gz,feature_short_label=1
+pl_intact_species  | mixed21.vcf | --no_stats --species mus_musculus --plugin IntAct,mutation_file=plugins/intact_mutations.tsv,mapping_file=plugins/intact_map.tsv.gz

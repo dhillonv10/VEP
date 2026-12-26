@@ -658,4 +658,45 @@ with open(p, "w") as fh:
         fh.write("21\t%d\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%d\t%d\n" % row)
 bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "2")
 
+# OpenTargets: L2G rows per variant and gene
+p = os.path.join(out, "opentargets.tsv")
+with open(p, "w") as fh:
+    fh.write("##source=test\n#chrom\tpos\tref\talt\tgeneId\tl2g\tstudyId\n")
+    rows = []
+    for pos, r, a in sites:
+        here = gene_ids_at(pos)
+        if rnd.random() < 0.5:
+            continue
+        for _ in range(rnd.randint(1, 3)):
+            gid = rnd.choice(here)[0] if here else "ENSG00000000001"
+            rows.append((pos, r, a, gid, rnd.choice(["%.3f" % rnd.random(), "0"]), "GCST%06d" % rnd.randint(1, 99999)))
+    for row in sorted(set(rows)):
+        fh.write("21\t%d\t%s\t%s\t%s\t%s\t%s\n" % row)
+bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "2")
+
+# IntAct: a tabix mapping file (variant -> protein change) and the mutation
+# file it points into
+pmap = os.path.join(out, "intact_map.tsv")
+pmut = os.path.join(out, "intact_mutations.tsv")
+with open(pmap, "w") as fm, open(pmut, "w") as fu:
+    rows = []
+    for pos, alt, tr, ra, aa, pp, csq in miss:
+        if "missense" not in csq or "-" in pp or rnd.random() < 0.4:
+            continue
+        a3 = lambda x: "".join(AA3.get(c, "Xaa") for c in x)
+        des = "p.%s%s%s" % (a3(ra), pp, a3(aa))
+        acc = "P%05d" % rnd.randint(1, 99999)
+        rows.append((pos, pos, ref_at(pos), alt, acc + ":" + des))
+        for k in range(rnd.randint(0, 4)):
+            org = rnd.choice(["9606 - Homo sapiens", " 9606 - human", "10090 - Mus musculus"])
+            ip = rnd.choice(["uniprotkb:%s(protein(MI:0326), 9606 - Homo sapiens)|uniprotkb:Q%04d(protein(MI:0326), 9606 - Homo sapiens)" % (acc, rnd.randint(1, 9999)), "uniprotkb:%s" % acc])
+            ft = rnd.choice(["mutation decreasing interaction(MI:0119)", "mutation(MI:0118)", "mutation with no effect"])
+            fields = ["EBI-%d" % rnd.randint(1, 10 ** 6), "%s:%s" % (acc, des if rnd.random() < 0.9 else "p.Gly1Ala"), "%s-%s" % (pp, pp), ra, aa, ft,
+                      rnd.choice(["note one", "note two"]), "uniprotkb:" + acc, acc if rnd.random() < 0.9 else "OTHER", "protein %d" % k, org, ip,
+                      "pubmed:%d" % rnd.randint(10 ** 7, 3 * 10 ** 7), "Fig %d" % rnd.randint(1, 9), "EBI-%d" % rnd.randint(1, 50)]
+            fu.write("\t".join(fields) + "\n")
+    for row in sorted(set(rows)):
+        fm.write("21\t%d\t%d\t%s\t%s\t.\t%s\n" % row)
+bgzip_tabix(pmap, "-s", "1", "-b", "2", "-e", "3")
+
 print("plugin test data in", out)
