@@ -28,6 +28,16 @@ pub struct BigWig {
     pub chroms: Vec<(String, u32, u32)>,
     /// zoom levels: (reductionLevel, index offset)
     zooms: Vec<(u32, u64)>,
+    /// R-tree nodes read so far, by file offset
+    nodes: std::collections::HashMap<u64, std::sync::Arc<RNode>>,
+    /// the last data blocks expanded, by file offset
+    blocks_seen: std::collections::VecDeque<(u64, std::sync::Arc<Vec<u8>>)>,
+}
+
+struct RNode {
+    leaf: bool,
+    /// (start chrom, start base, end chrom, end base, offset, size)
+    items: Vec<(u32, u32, u32, u32, u64, u64)>,
 }
 
 /// One element of bigWigSummaryArrayExtended.
@@ -55,7 +65,16 @@ impl BigWig {
         } else {
             return Err(format!("ERROR: Failed to open {}\n", path.display()));
         };
-        let mut bw = BigWig { f, swap, uncompress_buf_size: 0, index_offset: 0, chroms: vec![], zooms: vec![] };
+        let mut bw = BigWig {
+            f,
+            swap,
+            uncompress_buf_size: 0,
+            index_offset: 0,
+            chroms: vec![],
+            zooms: vec![],
+            nodes: Default::default(),
+            blocks_seen: Default::default(),
+        };
         bw.f.seek(SeekFrom::Start(6)).map_err(err)?;
         let zoom_levels = bw.u16().map_err(err)?;
         let chrom_tree = bw.u64().map_err(err)?;
@@ -141,17 +160,24 @@ impl BigWig {
         Ok(out)
     }
 
-    fn block_data(&mut self, off: u64, size: u64) -> Result<Vec<u8>, String> {
+    fn block_data(&mut self, off: u64, size: u64) -> Result<std::sync::Arc<Vec<u8>>, String> {
+        if let Some((_, b)) = self.blocks_seen.iter().find(|(o, _)| *o == off) {
+            return Ok(b.clone());
+        }
         self.f.seek(SeekFrom::Start(off)).map_err(|e| e.to_string())?;
         let mut raw = vec![0u8; size as usize];
         self.f.read_exact(&mut raw).map_err(|e| e.to_string())?;
-        if self.uncompress_buf_size > 0 {
+        let d = if self.uncompress_buf_size > 0 {
             let mut d = Vec::with_capacity(self.uncompress_buf_size as usize);
             flate2::read::ZlibDecoder::new(&raw[..]).read_to_end(&mut d).map_err(|e| e.to_string())?;
-            Ok(d)
+            d
         } else {
-            Ok(raw)
-        }
+            raw
+        };
+        let d = std::sync::Arc::new(d);
+        self.blocks_seen.push_front((off, d.clone()));
+        self.blocks_seen.truncate(64);
+        Ok(d)
     }
 
     pub fn chrom_size(&self, chrom: &str) -> Option<u32> {
@@ -166,12 +192,13 @@ impl BigWig {
             return Ok(None);
         }
         let zoom_level = ((end - start) / 2) as i64;
-        // bbiBestZoom
+        // bbiBestZoom as Bio::DB::BigFile builds it (kent v335): the
+        // closest level at or below the wanted reduction
         let mut zoom = None;
         if zoom_level > 1 {
             let mut closest = u32::MAX;
             for &(red, idx) in &self.zooms {
-                if zoom_level > red as i64 {
+                if zoom_level >= red as i64 {
                     let diff = (zoom_level - red as i64) as u32;
                     if diff < closest {
                         closest = diff;
@@ -239,23 +266,47 @@ impl BigWig {
         Ok(Some(el).filter(|e| e.valid_count > 0))
     }
 
-    fn rtree_node(&mut self, off: u64, id: u32, start: u32, end: u32, out: &mut Vec<(u64, u64)>) -> std::io::Result<()> {
+    fn node(&mut self, off: u64) -> std::io::Result<std::sync::Arc<RNode>> {
+        if let Some(n) = self.nodes.get(&off) {
+            return Ok(n.clone());
+        }
         self.f.seek(SeekFrom::Start(off))?;
         let hdr = rd::<2>(&mut self.f)?;
-        let is_leaf = hdr[0] != 0;
-        let n = self.u16()?;
+        let leaf = hdr[0] != 0;
+        let n = self.u16()? as usize;
+        let item = if leaf { 32 } else { 24 };
+        let mut buf = vec![0u8; n * item];
+        self.f.read_exact(&mut buf)?;
+        let u32_at = |p: usize| -> u32 {
+            let b: [u8; 4] = buf[p..p + 4].try_into().unwrap();
+            if self.swap { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) }
+        };
+        let u64_at = |p: usize| -> u64 {
+            let b: [u8; 8] = buf[p..p + 8].try_into().unwrap();
+            if self.swap { u64::from_be_bytes(b) } else { u64::from_le_bytes(b) }
+        };
+        let items = (0..n)
+            .map(|k| {
+                let p = k * item;
+                (u32_at(p), u32_at(p + 4), u32_at(p + 8), u32_at(p + 12), u64_at(p + 16), if leaf { u64_at(p + 24) } else { 0 })
+            })
+            .collect();
+        let node = std::sync::Arc::new(RNode { leaf, items });
+        if self.nodes.len() > 200_000 {
+            self.nodes.clear();
+        }
+        self.nodes.insert(off, node.clone());
+        Ok(node)
+    }
+
+    fn rtree_node(&mut self, off: u64, id: u32, start: u32, end: u32, out: &mut Vec<(u64, u64)>) -> std::io::Result<()> {
+        let node = self.node(off)?;
         let mut children = Vec::new();
-        for _ in 0..n {
-            let sc = self.u32()?;
-            let sb = self.u32()?;
-            let ec = self.u32()?;
-            let eb = self.u32()?;
-            let o = self.u64()?;
-            let size = if is_leaf { self.u64()? } else { 0 };
+        for &(sc, sb, ec, eb, o, size) in &node.items {
             // cirTreeOverlaps: (qChrom, qStart) < (eChrom, eBase) && (qChrom, qEnd) > (sChrom, sBase)
             let overlaps = (id, start) < (ec, eb) && (id, end) > (sc, sb);
             if overlaps {
-                if is_leaf {
+                if node.leaf {
                     out.push((o, size));
                 } else {
                     children.push(o);
@@ -274,16 +325,7 @@ impl BigWig {
         let blocks = self.blocks(id, start, end).map_err(|e| e.to_string())?;
         let mut out = Vec::new();
         for (off, size) in blocks {
-            self.f.seek(SeekFrom::Start(off)).map_err(|e| e.to_string())?;
-            let mut raw = vec![0u8; size as usize];
-            self.f.read_exact(&mut raw).map_err(|e| e.to_string())?;
-            let data = if self.uncompress_buf_size > 0 {
-                let mut d = Vec::with_capacity(self.uncompress_buf_size as usize);
-                flate2::read::ZlibDecoder::new(&raw[..]).read_to_end(&mut d).map_err(|e| e.to_string())?;
-                d
-            } else {
-                raw
-            };
+            let data = self.block_data(off, size)?;
             self.parse_block(&data, id, start, end, &mut out);
         }
         Ok(out)

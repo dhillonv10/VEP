@@ -29,6 +29,7 @@ mod postgap;
 mod localid;
 mod mutfunc;
 mod lof;
+mod denovo;
 pub mod tabixdata;
 
 /// Everything a plugin may look at for one VariationFeatureOverlapAllele.
@@ -42,11 +43,14 @@ pub struct Pctx<'a> {
     pub oc: &'a OutCfg,
     /// hgvs_protein calls made on the allele so far
     pub hgvsp_calls: std::cell::Cell<usize>,
+    /// All alleles of the allele's VariationFeatureOverlap, reference first
+    /// (empty where not known).
+    pub siblings: &'a [Ann],
 }
 
 impl<'a> Pctx<'a> {
     pub fn new(vf: &'a Vf, a: &'a Ann, ctx: Option<&'a ChromCtx<'a>>, oc: &'a OutCfg) -> Pctx<'a> {
-        Pctx { vf, a, tr: ctx.and_then(|c| c.at(a)), ctx, oc, hgvsp_calls: std::cell::Cell::new(usize::from(oc.hgvsp)) }
+        Pctx { vf, a, tr: ctx.and_then(|c| c.at(a)), ctx, oc, hgvsp_calls: std::cell::Cell::new(usize::from(oc.hgvsp)), siblings: &[] }
     }
     /// TVA::hgvs_protein(undef, undef, !one_letter), unescaped. Every call
     /// counts: VEP recomputes, from a changed allele state.
@@ -165,6 +169,10 @@ pub trait Plugin: Send + Sync {
     fn id_db(&self) -> Option<String> {
         None
     }
+    /// Config values the plugin's constructor sets (`$self->{config}->{x} = ...`).
+    fn config_set(&self) -> Vec<(&'static str, String)> {
+        vec![]
+    }
     fn replaced_predictions(&self, _tr_id: &str) -> Option<std::sync::Arc<std::collections::HashMap<String, crate::cache::PredMatrix>>> {
         None
     }
@@ -249,6 +257,7 @@ fn registry() -> Vec<(&'static str, Ctor)> {
     r.extend(localid::registry());
     r.extend(mutfunc::registry());
     r.extend(lof::registry());
+    r.extend(denovo::registry());
     r
 }
 

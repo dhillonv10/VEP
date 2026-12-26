@@ -2055,7 +2055,10 @@ pub fn vf_output_hashes(
         let h = if oc.plugins.plugins.is_empty() {
             h
         } else {
-            let p = crate::plugins::Pctx::new(vf, a, ctx, oc);
+            let mut p = crate::plugins::Pctx::new(vf, a, ctx, oc);
+            if let Some(v) = va.tvs.iter().chain(va.regs.iter()).chain(va.intergenic.iter()).find(|v| v.alleles.iter().any(|x| std::ptr::eq(x, a))) {
+                p.siblings = &v.alleles;
+            }
             let feature = if a.tr.is_some() {
                 "Transcript"
             } else if a.reg.is_some() {

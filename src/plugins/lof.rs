@@ -275,6 +275,7 @@ struct Lof {
     acceptor_cache: Mutex<HashMap<String, f64>>,
     ancestor: Mutex<Option<(String, crate::fasta::Genome)>>,
     nagnag: Mutex<std::collections::VecDeque<((usize, i64, i64), String)>>,
+    bigwig: Mutex<Option<(String, crate::bigwig::BigWig)>>,
 }
 
 fn lof(_cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
@@ -379,6 +380,7 @@ fn lof(_cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
         acceptor_cache: Mutex::new(HashMap::new()),
         ancestor: Mutex::new(None),
         nagnag: Mutex::new(std::collections::VecDeque::new()),
+        bigwig: Mutex::new(None),
     }))
 }
 
@@ -629,7 +631,13 @@ impl Lof {
         if !std::path::Path::new(file).exists() {
             return Err(format!("{file} does not exist"));
         }
-        let mut bw = crate::bigwig::BigWig::open(std::path::Path::new(file)).map_err(|_| format!("{file} open: "))?;
+        // VEP opens the file for every interval; the handle is kept here
+        let mut guard = self.bigwig.lock().unwrap();
+        if guard.as_ref().is_none_or(|(f, _)| f != file) {
+            let bw = crate::bigwig::BigWig::open(std::path::Path::new(file)).map_err(|_| format!("{file} open: "))?;
+            *guard = Some((file.to_string(), bw));
+        }
+        let bw = &mut guard.as_mut().unwrap().1;
         let Some(size) = bw.chrom_size(chrom) else { return Ok(0.0) };
         let size = size as i64;
         let mut s = if a == 0 { 1 } else { a };

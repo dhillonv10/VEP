@@ -28,12 +28,16 @@ DROP = re.compile(
 
 
 # plugin values that join Perl hash keys: compared as sets of items
-SET_KEYS = ("NearestExonJB",)
+SET_SEPS = {"NearestExonJB": ",", "LoF_info": ",", "DeNovo": "&"}
+SET_KEYS = tuple(SET_SEPS)
 SET_RE = re.compile(r"\b(%s)=([^;\t]+)" % "|".join(SET_KEYS))
 
 
 def set_norm(line):
-    return SET_RE.sub(lambda m: m.group(1) + "=" + ",".join(sorted(m.group(2).split(","))), line)
+    def f(m):
+        sep = SET_SEPS[m.group(1)]
+        return m.group(1) + "=" + sep.join(sorted(m.group(2).split(sep)))
+    return SET_RE.sub(f, line)
 
 
 def load(path):
@@ -45,7 +49,17 @@ def load(path):
 
 def json_set_norm(o):
     if isinstance(o, dict):
-        return {k: (",".join(sorted(v.split(","))) if k.lower() in [x.lower() for x in SET_KEYS] and isinstance(v, str) else json_set_norm(v)) for k, v in o.items()}
+        out = {}
+        for k, v in o.items():
+            sk = [x for x in SET_KEYS if x.lower() == k.lower()]
+            if sk and isinstance(v, str):
+                sep = SET_SEPS[sk[0]]
+                out[k] = sep.join(sorted(v.split(sep)))
+            elif k.lower() == "zyg" and isinstance(v, list):
+                out[k] = sorted(v)
+            else:
+                out[k] = json_set_norm(v)
+        return out
     if isinstance(o, list):
         return [json_set_norm(x) for x in o]
     return o
@@ -116,7 +130,20 @@ def group_key(line):
     return line.split("\t")[0]
 
 
+def csq_zyg_only(line):
+    if line.startswith("#"):
+        return line
+    f = line.split("\t")
+    if len(f) > 7 and "ZYG" not in f[7]:
+        f[7] = re.sub(r"\b(CSQ|ANN)=([^;\t]+)", lambda m: m.group(1) + "=" + ",".join(csq_zyg_norm(e) for e in m.group(2).split(",")), f[7])
+    return "\t".join(f)
+
+
 def compare_lines(name, t, r, unordered, verbose):
+    if not unordered:
+        # ZYG lists are Perl-hash ordered wherever they appear
+        t = [csq_zyg_only(zyg_norm(x)) for x in t]
+        r = [csq_zyg_only(zyg_norm(x)) for x in r]
     if unordered:
         t = [zyg_norm(x) for x in t]
         r = [zyg_norm(x) for x in r]
@@ -166,6 +193,8 @@ def warnings(path):
     # Perl appends the source location to a die message without a newline
     perl_loc = re.compile(r" at \S+\.pm line \d+(, <\S+> line \d+)?\.$")
     c = Counter({perl_loc.sub("", k): v for k, v in c.items()})
+    # lists of Perl hash keys in messages
+    c = Counter({re.sub(r"(individual IDs in PED file: )(\S+)", lambda m: m.group(1) + ",".join(sorted(m.group(2).split(","))), k): v for k, v in c.items()})
     # per-run directories (RUNDIR) differ between the two sides
     c = Counter({re.sub(r"\b(truth|rs)/matrix/", "RUN/", k): v for k, v in c.items()})
     # Bio::EnsEMBL exception blocks: stack traces and dates are

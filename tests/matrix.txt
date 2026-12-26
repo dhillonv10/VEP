@@ -376,3 +376,34 @@ pl_mutfunc_sel        | mixed21.vcf | --no_stats --tab --plugin mutfunc,db=plugi
 h_mutfunc_nofa        | tiny.vcf | --no_stats --plugin mutfunc,db=plugins/mutfunc.db | h21_nofa
 pl_mutfunc_nodb       | tiny.vcf | --no_stats --plugin mutfunc
 pl_mutfunc_missing    | tiny.vcf | --no_stats --plugin mutfunc,db=RUNDIR/none.db
+pl_lof                | plugins/lof_input.vcf | --no_stats --plugin LoF,loftee_path:plugins/loftee/
+pl_lof_nozoom         | plugins/lof_input.vcf | --no_stats --plugin LoF,loftee_path:plugins/loftee/,gerp_bigwig:plugins/loftee/gerp_nozoom.bw
+pl_lof_splice         | plugins/lof_input.vcf | --no_stats --plugin LoF,loftee_path:plugins/loftee/,run_splice_predictions:1
+pl_lof_splice_json    | plugins/lof_input.vcf | --no_stats --json --plugin LoF,loftee_path:plugins/loftee/,run_splice_predictions:1,apply_all:true
+pl_lof_splice_cons    | plugins/lof_input.vcf | --no_stats --plugin LoF,loftee_path:plugins/loftee/,run_splice_predictions:1,conservation_file:plugins/loftee/phylocsf.sql
+pl_lof_denovo         | plugins/lof_input.vcf | --no_stats --plugin LoF,loftee_path:plugins/loftee/,run_splice_predictions:1,exonic_denovo_only:0,max_denovo_donor_distance:300,denovo_donor_cutoff:0.9
+pl_lof_nofeat         | plugins/lof_input.vcf | --no_stats --plugin LoF,loftee_path:plugins/loftee/,run_splice_predictions:1,get_splice_features:0,max_scan_distance:30,donor_rescue_cutoff:5
+pl_lof_cons           | plugins/lof_input.vcf | --no_stats --plugin LoF,loftee_path:plugins/loftee/,conservation_file:plugins/loftee/phylocsf.sql
+pl_lof_anc            | plugins/lof_input.vcf | --no_stats --plugin LoF,loftee_path:plugins/loftee/,human_ancestor_fa:plugins/loftee/human_ancestor.fa.gz
+pl_lof_opts           | plugins/lof_input.vcf | --no_stats --plugin LoF,loftee_path:plugins/loftee/,apply_all:true,check_complete_cds:true,use_gerp_end_trunc:0,filter_position:0.1,min_intron_size:5000,fast_length_calculation:slow
+pl_lof_vcf            | plugins/lof_input.vcf | --no_stats --vcf --plugin LoF,loftee_path:plugins/loftee/,human_ancestor_fa:plugins/loftee/human_ancestor.fa.gz
+pl_lof_mixed          | mixed21.vcf | --no_stats --plugin LoF,loftee_path:plugins/loftee/,run_splice_predictions:1
+h_lof                 | plugins/lof_input.vcf | --no_stats --plugin LoF,loftee_path:plugins/loftee/,run_splice_predictions:1,conservation_file:plugins/loftee/phylocsf.sql | h21
+h_lof_nofa            | plugins/lof_input.vcf | --no_stats --plugin LoF,loftee_path:plugins/loftee/,run_splice_predictions:1 | h21_nofa
+pl_lof_nopath         | plugins/lof_input.vcf | --no_stats --plugin LoF
+pl_lof_nogerp         | plugins/lof_input.vcf | --no_stats --plugin LoF,loftee_path:plugins/loftee/,gerp_bigwig:plugins/loftee/missing.bw
+pl_lof_nocons         | plugins/lof_input.vcf | --no_stats --plugin LoF,loftee_path:plugins/loftee/,conservation_file:RUNDIR/none.sql
+pl_denovo             | mixed21.vcf | --no_stats --symbol --plugin DeNovo,ped=plugins/denovo_trio.ped,report_dir=RUNDIR
+pl_denovo_full        | mixed21.vcf | --no_stats --plugin DeNovo,ped=plugins/denovo_trio.ped,report_dir=RUNDIR,full_report=1
+pl_denovo_two         | mixed21.vcf | --no_stats --plugin DeNovo,ped=plugins/denovo_two.ped,report_dir=RUNDIR,full_report=1
+pl_denovo_vcf         | mixed21.vcf | --no_stats --vcf --plugin DeNovo,ped=plugins/denovo_trio.ped,report_dir=RUNDIR,full_report=1
+pl_denovo_noped       | mixed21.vcf | --no_stats --plugin DeNovo,ped=plugins/none.ped
+pl_denovo_badped      | mixed21.vcf | --no_stats --plugin DeNovo,ped=plugins/denovo_bad.ped,report_dir=RUNDIR
+pl_denovo_partial     | mixed21.vcf | --no_stats --plugin DeNovo,ped=plugins/denovo_partial.ped,report_dir=RUNDIR
+pl_denovo_notempty    | mixed21.vcf | --no_stats --plugin DeNovo,ped=plugins/denovo_trio.ped,report_dir=plugins
+pl_mechpredict        | mixed21.vcf | --no_stats --plugin MechPredict,file=plugins/mechpredict.tsv
+pl_mechpredict_vcf    | mixed21.vcf | --no_stats --vcf --plugin MechPredict,file=plugins/mechpredict.tsv
+pl_mechpredict_json   | mixed21.vcf | --no_stats --json --plugin MechPredict,file=plugins/mechpredict.tsv
+h_mechpredict         | mixed21.vcf | --no_stats --plugin MechPredict,file=plugins/mechpredict.tsv | h21
+pl_mechpredict_nofile | mixed21.vcf | --no_stats --plugin MechPredict
+pl_mechpredict_missing | mixed21.vcf | --no_stats --plugin MechPredict,file=plugins/none.tsv

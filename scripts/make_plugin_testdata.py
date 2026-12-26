@@ -1330,6 +1330,22 @@ if src and os.path.isdir(os.path.join(src, "splice_data")):
             p0 = q
         bw.addEntries(["21"] * len(starts), starts, ends=ends, values=vals)
     bw.close()
+    shutil.copy(os.path.join(lp, "gerp.bw"), os.path.join(lp, "gerp_conservation_scores.homo_sapiens.GRCh38.bw"))
+    # the same scores without zoom levels
+    bw = pyBigWig.open(os.path.join(lp, "gerp_nozoom.bw"), "w")
+    bw.addHeader([("21", len(chr21))], maxZooms=0)
+    r2 = random.Random(77)
+    for a, b in merged:
+        starts, ends, vals = [], [], []
+        p0 = a - 1
+        while p0 < b:
+            step = r2.choice([1, 1, 1, 3, 7])
+            q = min(b, p0 + step)
+            if r2.random() > 0.05:
+                starts.append(p0); ends.append(q); vals.append(round(r2.uniform(-8, 6), 2))
+            p0 = q
+        bw.addEntries(["21"] * len(starts), starts, ends=ends, values=vals)
+    bw.close()
     # PhyloCSF exon summaries
     p = os.path.join(lp, "phylocsf.sql")
     if os.path.exists(p):
@@ -1356,7 +1372,84 @@ if src and os.path.isdir(os.path.join(src, "splice_data")):
             fh.write(anc[k:k + 60].decode() + "\n")
     subprocess.check_call(["bgzip", "-f", os.path.join(lp, "human_ancestor.fa")])
     subprocess.check_call(["samtools", "faidx", os.path.join(lp, "human_ancestor.fa.gz")])
+    # variants around the splice sites and in the CDS of coding transcripts
+    tex = {}
+    for l in gzip.open(os.path.join(td, "chr21.sorted.gff3.gz"), "rt"):
+        f = l.rstrip("\n").split("\t")
+        if len(f) < 9 or l.startswith("#") or f[2] != "exon":
+            continue
+        a = dict(kv.split("=", 1) for kv in f[8].split(";") if "=" in kv)
+        tex.setdefault(a.get("Parent", "")[11:], []).append((int(f[3]), int(f[4])))
+    rv = random.Random(91)
+    recs = set()
+    def snv(pos):
+        b = chr21[pos - 1].upper()
+        if b in "ACGT":
+            recs.add((pos, b, rv.choice([x for x in "ACGT" if x != b])))
+    def dele(pos, n):
+        r0 = chr21[pos - 1:pos + n].upper()
+        if set(r0) <= set("ACGT"):
+            recs.add((pos, r0, r0[0]))
+    def ins(pos, n):
+        r0 = chr21[pos - 1].upper()
+        if r0 in "ACGT":
+            recs.add((pos, r0, r0 + "".join(rv.choice("ACGT") for _ in range(n))))
+    coding = [t for t in sorted(cds) if t in tex and len(tex[t]) > 1]
+    for k, tid in enumerate(coding):
+        if k % 15:
+            continue
+        ex = sorted(tex[tid])
+        for j in rv.sample(range(len(ex) - 1), min(2, len(ex) - 1)):
+            i_s, i_e = ex[j][1] + 1, ex[j + 1][0] - 1
+            for d in rv.sample(range(-4, 10), 5):
+                snv(i_s + d)
+            for d in rv.sample(range(-22, 5), 6):
+                snv(i_e + d)
+            dele(i_s + rv.randint(-4, 3), rv.randint(1, 3))
+            dele(i_e + rv.randint(-6, 2), rv.randint(1, 4))
+            ins(i_s + rv.randint(-3, 4), rv.randint(1, 3))
+            ins(i_e + rv.randint(-5, 2), rv.randint(1, 2))
+            # exonic, upstream of the donor (de novo donors)
+            for _ in range(3):
+                snv(ex[j][1] - rv.randint(1, 120))
+            snv(ex[j + 1][0] + rv.randint(1, 60))
+        for s0, e0 in rv.sample(cds[tid], min(2, len(cds[tid]))):
+            for _ in range(3):
+                snv(rv.randint(s0, e0))
+            dele(rv.randint(s0, e0), rv.choice([1, 2, 4]))
+            ins(rv.randint(s0, e0), rv.choice([1, 2]))
+    recs = sorted(recs)
+    with open(os.path.join(out, "lof_input.vcf"), "w") as fh:
+        fh.write("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
+        for n, (pos, r0, a0) in enumerate(recs):
+            fh.write("21\t%d\tlof%d\t%s\t%s\t.\t.\t.\n" % (pos, n, r0, a0))
+        # a multi-allelic deletion and a spanning-deletion allele
+        p0 = recs[len(recs) // 2][0]
+        fh.write("21\t%d\tlofm\t%s\t%s,%s\t.\t.\t.\n" % (p0 + 1, chr21[p0:p0 + 3].upper(), chr21[p0].upper(), chr21[p0:p0 + 2].upper()))
+    print("LoF input:", len(recs), "variants")
 else:
     print("VEP_PLUGINS not set (or no LOFTEE data in it): skipping LoF data")
+
+# ---------------------------------------------------------------- DeNovo
+with open(os.path.join(out, "denovo_trio.ped"), "w") as fh:
+    fh.write("FAM1\tS1\tS2\tS3\t1\t2\nFAM1\tS2\t0\t0\t1\t1\nFAM1  S3 0 0\t2\n")
+with open(os.path.join(out, "denovo_two.ped"), "w") as fh:
+    fh.write("FAM1 S1 S2 0 1 2\nFAM1 S2 0 0 1 1\nFAM2 S3 0 0 2 1\n")
+with open(os.path.join(out, "denovo_bad.ped"), "w") as fh:
+    fh.write("FAM1 S1 S2 S3 1\nFAM1 S2 0 0\n")
+with open(os.path.join(out, "denovo_partial.ped"), "w") as fh:
+    fh.write("FAM1 S1 S2 S3 1 2\n")
+
+# ----------------------------------------------------------- MechPredict
+rm = random.Random(55)
+with open(os.path.join(out, "mechpredict.tsv"), "w") as fh:
+    fh.write("gene uniprot_id pDN pGOF pLOF\n")
+    for k, n in enumerate(names):
+        if k % 3 == 2:
+            continue
+        vals = [("%.4f" % rm.random()) for _ in range(3)]
+        if k % 17 == 5:
+            vals = vals[:1]
+        fh.write("%s\tP%05d\t%s\n" % (n, k, "\t".join(vals)))
 
 print("plugin test data in", out)
