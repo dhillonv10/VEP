@@ -190,6 +190,16 @@ impl<T: Rec> TabixSource<T> {
     }
 
     /// BaseVepTabixPlugin::get_data; `file` limits it to one file.
+    /// Changes the cached result of a query in place, as a plugin that
+    /// modifies the records get_data returned does.
+    pub fn update_cached(&self, c: &str, s: i64, e: i64, file: Option<usize>, f: impl FnOnce(&mut Vec<T>)) {
+        let pos = format!("{c}_{s}_{e}");
+        let mut all = self.cache.lock().unwrap();
+        if let Some(r) = all.get_mut(&file).and_then(|cache| cache.results.get_mut(&pos)) {
+            f(r);
+        }
+    }
+
     pub fn get_data(&self, c: &str, s: i64, e: i64, file: Option<usize>, parse: &dyn Fn(&str, &TabixFile) -> Option<T>) -> Result<Vec<T>, String> {
         if let Some(e) = &self.err {
             return Err(e.clone());

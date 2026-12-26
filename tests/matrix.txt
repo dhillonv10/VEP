@@ -211,3 +211,10 @@ h_mastermind       | mixed21.vcf | --no_stats --plugin Mastermind,plugins/master
 h_mastermind_opts  | mixed21.vcf | --no_stats --plugin Mastermind,file=plugins/mastermind.vcf.gz,url=1,var_iden=1 | h21
 h_mastermind_mut   | mixed21.vcf | --no_stats --plugin Mastermind,plugins/mastermind.vcf.gz,1,0,1 | h21
 h_mastermind_json  | mixed21.vcf | --no_stats --json --plugin Mastermind,file=plugins/mastermind.vcf.gz | h21
+pl_mavedb          | mixed21.vcf | --no_stats --plugin MaveDB,file=plugins/mavedb.tsv.gz
+pl_mavedb_all      | mixed21.vcf | --no_stats --tab --plugin MaveDB,file=plugins/mavedb.tsv.gz,cols=all,transcript_match=0
+pl_mavedb_noaa     | mixed21.vcf | --no_stats --plugin MaveDB,file=plugins/mavedb.tsv.gz,single_aminoacid_changes=0,cols=score:hgvs
+pl_mavedb_json     | mixed21.vcf | --no_stats --json --plugin MaveDB,file=plugins/mavedb.tsv.gz,cols=urn:score:refseq
+pl_mavedb_bad      | mixed21.vcf | --no_stats --plugin MaveDB,file=plugins/mavedb.tsv.gz,cols=score:nope:bad
+pl_splicevault     | mixed21.vcf | --no_stats --plugin SpliceVault,file=plugins/splicevault.tsv.gz
+pl_splicevault_json | mixed21.vcf | --no_stats --json --plugin SpliceVault,file=plugins/splicevault.tsv.gz

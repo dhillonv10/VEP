@@ -315,6 +315,7 @@ for l in gzip.open(os.path.join(td, "chr21.sorted.gff3.gz"), "rt"):
         genes[a["ID"][5:]] = (a.get("Name"), int(f[3]), int(f[4]))
     elif a.get("ID", "").startswith("transcript:") and a.get("Parent", "").startswith("gene:"):
         trs.append((a["ID"][11:], a["Parent"][5:], int(f[3]), int(f[4])))
+all_trs = list(trs)
 names = sorted(set(n for n, _, _ in genes.values() if n))
 
 with open(os.path.join(out, "pLI_values.txt"), "w") as fh:
@@ -603,5 +604,58 @@ with open(p, "w") as fh:
         info = "MMCNT1=%d;MMCNT2=%d;MMCNT3=%d;MMID3=%s" % (rnd.randint(0, 9), rnd.randint(0, 20), rnd.randint(0, 40), key)
         fh.write("NC_000021.9\t%d\t.\t%s\t%s\t.\t.\t%s\n" % (pos, r, a, info))
 bgzip_tabix(p, "-p", "vcf")
+
+# MaveDB: variant rows with HGVS and the transcript the experiment used
+AA3 = dict(A="Ala", C="Cys", D="Asp", E="Glu", F="Phe", G="Gly", H="His", I="Ile", K="Lys", L="Leu", M="Met",
+           N="Asn", P="Pro", Q="Gln", R="Arg", S="Ser", T="Thr", V="Val", W="Trp", Y="Tyr")
+AA3["*"] = "Ter"
+p = os.path.join(out, "mavedb.tsv")
+with open(p, "w") as fh:
+    fh.write("#chrom\tstart\tend\tref\talt\turn\tscore\tnt\tpro\thgvs\trefseq\tdoi\n")
+    rows = []
+    for pos, alt, tr, ra, aa, pp, csq in miss:
+        if rnd.random() < 0.4 or "-" in pp:
+            continue
+        k = rnd.random()
+        a3 = lambda x: "".join(AA3.get(c, "Xaa") for c in x)
+        if k < 0.4:
+            hg = "NP_%06d.1:p.%s%s%s" % (rnd.randint(1, 99999), a3(ra), pp, a3(aa))
+        elif k < 0.5:
+            hg = "p.%s%s%s" % (ra, pp, aa if aa != ra else "=")
+        elif k < 0.6:
+            hg = "NP_1.1:p.%s%s%s" % (a3(ra), int(pp) + 1, a3(aa))
+        elif k < 0.7:
+            hg = "NP_1.1:p.[%s%s%s;Gly1Ala]" % (a3(ra), pp, a3(aa))
+        elif k < 0.8:
+            hg = "c.%dA>G" % rnd.randint(1, 900)
+        else:
+            hg = ""
+        refseq = rnd.choice([tr, tr, "", "ENST00000000001"])
+        score = rnd.choice(["%.3f" % rnd.uniform(-3, 3), "0", ""])
+        rows.append((pos, pos, ref_at(pos), alt, "urn:mavedb:%08d-a-1" % rnd.randint(1, 999), score, "c.%dA>G" % rnd.randint(1, 900), hg, hg, refseq, "10.1000/%d" % rnd.randint(1, 9999)))
+    for pos, r, a in sites:
+        if len(r) == len(a) or rnd.random() < 0.6:
+            continue
+        rows.append((pos, pos + len(r) - 1, r, a, "urn:mavedb:00000001-b-1", "%.2f" % rnd.random(), "c.1del", "", "", "", "10.1000/1"))
+    for row in sorted(set(rows)):
+        fh.write("21\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n" % row)
+bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "3")
+
+# SpliceVault: rows per transcript with ranked events
+p = os.path.join(out, "splicevault.tsv")
+with open(p, "w") as fh:
+    fh.write("#CHROM\tPOS\tREF\tALT\tTRANSCRIPT_ID\tSITE_TYPE\tSITE_LOC\tSPLICEAI_DELTA\tOUT_OF_FRAME_EVENTS\tTOP_EVENTS\tSAMPLE_COUNT\tMAX_DEPTH\n")
+    rows = []
+    trs_by_pos = sorted((st, en, tid) for tid, gid, st, en in all_trs)
+    for pos, r, a in sites:
+        here = [tid for st, en, tid in trs_by_pos if st <= pos <= en]
+        if not here or rnd.random() < 0.4:
+            continue
+        for tid in rnd.sample(here, min(len(here), rnd.randint(1, 3))):
+            ev = "|".join("%d;%s;%s;%d%%;%s" % (i + 1, rnd.choice(["ES", "CD", "CA"]), rnd.choice(["exon skip", "cryptic donor"]), rnd.randint(1, 99), rnd.choice(["in-frame", "frameshift"])) for i in range(rnd.randint(1, 4)))
+            rows.append((pos, r, a, tid, rnd.choice(["donor", "acceptor"]), pos + rnd.randint(-5, 5), "%.2f" % rnd.random(), "%d/4" % rnd.randint(0, 4), ev, rnd.randint(1, 300), rnd.randint(1, 900)))
+    for row in sorted(set(rows)):
+        fh.write("21\t%d\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%d\t%d\n" % row)
+bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "2")
 
 print("plugin test data in", out)

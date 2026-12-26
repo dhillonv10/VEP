@@ -17,6 +17,8 @@ pub fn registry() -> Vec<(&'static str, super::Ctor)> {
         ("satMutMPRA", sat_mut_mpra),
         ("AVADA", avada),
         ("Mastermind", mastermind),
+        ("MaveDB", mavedb),
+        ("SpliceVault", splicevault),
     ]
 }
 
@@ -1324,5 +1326,376 @@ impl Plugin for Mastermind {
             }
         }
         Out::Fields(result.unwrap_or_default())
+    }
+}
+
+// ---------------------------------------------------------------- MaveDB
+
+/// Bio::SeqUtils::seq3
+pub fn seq3(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'A' => "Ala",
+            'B' => "Asx",
+            'C' => "Cys",
+            'D' => "Asp",
+            'E' => "Glu",
+            'F' => "Phe",
+            'G' => "Gly",
+            'H' => "His",
+            'I' => "Ile",
+            'J' => "Xle",
+            'K' => "Lys",
+            'L' => "Leu",
+            'M' => "Met",
+            'N' => "Asn",
+            'O' => "Pyl",
+            'P' => "Pro",
+            'Q' => "Gln",
+            'R' => "Arg",
+            'S' => "Ser",
+            'T' => "Thr",
+            'U' => "Sec",
+            'V' => "Val",
+            'W' => "Trp",
+            'Y' => "Tyr",
+            'Z' => "Glx",
+            '*' => "Ter",
+            _ => "Xaa",
+        })
+        .collect()
+}
+
+struct MaveDb {
+    src: TabixSource<KeyedRec>,
+    colnames: Vec<String>,
+    cols: Vec<String>,
+    base: String,
+    transcript_match: bool,
+    single_aa: bool,
+    json: bool,
+}
+
+fn mavedb(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let h = params_to_hash(&params)?;
+    let flag = |k: &str| h.get(k).map(|v| crate::perl::truthy(Some(v))).unwrap_or(true);
+    let Some(file) = h.get("file").cloned() else {
+        return Err("\n  ERROR: No file specified\nTry using 'file=path/to/file.csv.gz'\n".into());
+    };
+    let mut src = TabixSource::open(&[file.clone()])?.no_expand();
+    src.user_params(&h);
+    let last = raw_last_header_line(&src.files[0]);
+    let last = regex::Regex::new(r"(^#|\n$)").unwrap().replace_all(&last, "").into_owned();
+    let pre = |c: &str| if c.starts_with("MaveDB_") { c.to_string() } else { format!("MaveDB_{c}") };
+    let colnames: Vec<String> = perl_split_tab(&last).into_iter().skip(5).map(|c| pre(&c)).collect();
+    let spec = h.get("cols").filter(|c| crate::perl::truthy(Some(c))).cloned().unwrap_or_else(|| "urn:score:nt:pro:doi".into());
+    let cols: Vec<String> = if spec == "all" {
+        colnames.clone()
+    } else {
+        let mut parts: Vec<&str> = spec.split(':').collect();
+        while parts.last().is_some_and(|x| x.is_empty()) {
+            parts.pop();
+        }
+        let cols: Vec<String> = parts.into_iter().map(pre).collect();
+        let invalid: Vec<String> = cols
+            .iter()
+            .filter(|c| {
+                let re = regex::Regex::new(&format!("^{c}$")).ok();
+                !colnames.iter().any(|n| match &re {
+                    Some(r) => r.is_match(n),
+                    None => n == *c,
+                })
+            })
+            .cloned()
+            .collect();
+        if !invalid.is_empty() {
+            return Err(format!("\n  ERROR: The following columns were not found in file header: {}\n", invalid.join(", ")));
+        }
+        cols
+    };
+    Ok(Box::new(MaveDb {
+        src,
+        colnames,
+        cols,
+        base: file.rsplit('/').next().unwrap_or(&file).to_string(),
+        transcript_match: flag("transcript_match"),
+        single_aa: flag("single_aminoacid_changes"),
+        json: cfg.s("output_format") == Some("json") || cfg.on("json") || cfg.on("rest"),
+    }))
+}
+
+impl MaveDb {
+    fn aa_match(&self, p: &Pctx, protein_var: &str) -> bool {
+        let re = regex::Regex::new(r"([A-Za-z]+)([0-9]+)([A-Za-z=*]+)").unwrap();
+        let Some(m) = re.captures(protein_var) else { return false };
+        let (aa_ref, aa_pos) = (m[1].to_string(), m[2].to_string());
+        let aa_alt = match &m[3] {
+            "=" => aa_ref.clone(),
+            "*" => "Ter".to_string(),
+            x => x.to_string(),
+        };
+        let Some(pep) = p.pep_allele_string() else { return false };
+        let mut it = pep.split('/');
+        let vref = it.next().unwrap_or("").to_string();
+        let valt = it.next().map(String::from).unwrap_or_else(|| vref.clone());
+        let Some(vpos) = p.a.r.translation_start else { return false };
+        vpos.to_string() == aa_pos && (vref == aa_ref || seq3(&vref) == aa_ref) && (valt == aa_alt || seq3(&valt) == aa_alt)
+    }
+    fn transcripts_match(&self, p: &Pctx, tr: &str) -> bool {
+        let Some(t) = p.transcript() else { return false };
+        let mut ids = vec![t.id.clone()];
+        if let Some(r) = t.cache.as_ref().and_then(|c| c.refseq.clone()).filter(|r| r != "-") {
+            ids.extend(r.split(',').map(String::from));
+        }
+        let re = regex::Regex::new(r"\.[0-9]+").unwrap();
+        ids.iter().any(|i| re.replace_all(i, "") == tr)
+    }
+}
+
+impl Plugin for MaveDb {
+    fn name(&self) -> &str {
+        "MaveDB"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        let mut h: Vec<(String, String)> = Vec::new();
+        let set = |h: &mut Vec<(String, String)>, k: &str, v: String| match h.iter_mut().find(|(x, _)| x == k) {
+            Some(e) => e.1 = v,
+            None => h.push((k.to_string(), v)),
+        };
+        for k in &self.colnames {
+            set(&mut h, k, format!("column from {}", self.base));
+        }
+        let get = |h: &Vec<(String, String)>, k: &str| h.iter().find(|(x, _)| x == k).map(|(_, v)| v.clone()).unwrap_or_default();
+        let urn = get(&h, "MaveDB_urn");
+        set(&mut h, "MaveDB_score", format!("MaveDB score - see MaveDB for interpretation of scores; {urn}"));
+        set(&mut h, "MaveDB_nt", format!("MaveDB HGVS (nucleotide); {urn}"));
+        set(&mut h, "MaveDB_pro", format!("MaveDB HGVS (protein); {urn}"));
+        set(&mut h, "MaveDB_urn", format!("MaveDB database identifier; {urn}"));
+        let urn = get(&h, "MaveDB_urn");
+        set(&mut h, "MaveDB_doi", format!("MaveDB experiment DOI; {urn}"));
+        let mut out: Vec<(String, String)> = Vec::new();
+        for c in &self.cols {
+            set(&mut out, c, get(&h, c));
+        }
+        out
+    }
+    fn feature_types(&self) -> Vec<&'static str> {
+        vec!["Feature", "Intergenic"]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let colnames = self.colnames.clone();
+        let parse = move |l: &str, _: &TabixFile| -> Option<KeyedRec> {
+            let v: Vec<&str> = l.split('\t').collect();
+            let g = |i: usize| v.get(i).copied().unwrap_or("").to_string();
+            let (mut start, mut r, mut a) = (crate::perl::num(&g(1)) as i64, g(3), g(4));
+            if a.len() != r.len() && r.get(..1) == a.get(..1) {
+                start += 1;
+                r = r.get(1..).unwrap_or("").to_string();
+                a = a.get(1..).unwrap_or("").to_string();
+                if r.is_empty() {
+                    r = "-".into();
+                }
+                if a.is_empty() {
+                    a = "-".into();
+                }
+            }
+            let mut result: Vec<(String, V)> = Vec::new();
+            for (i, c) in colnames.iter().enumerate() {
+                let val = v.get(i + 5).map(|x| V::S(x.to_string())).unwrap_or(V::Undef);
+                match result.iter_mut().find(|(k, _)| k == c) {
+                    Some(e) => e.1 = val,
+                    None => result.push((c.clone(), val)),
+                }
+            }
+            Some(KeyedRec { start, end: 0, r, alt: a, id: String::new(), result })
+        };
+        let vf = p.vf;
+        let data = match self.src.get_data(&vf.chr, vf.start - 2, vf.end + 1, None, &parse) {
+            Ok(d) => d,
+            Err(e) => return Out::Die(e),
+        };
+        let sval = |d: &KeyedRec, k: &str| match d.result.iter().find(|(x, _)| x == k) {
+            Some((_, V::S(s))) => Some(s.clone()),
+            _ => None,
+        };
+        let mut lists: Vec<(String, Vec<String>)> = Vec::new();
+        let mut json: Vec<V> = Vec::new();
+        for d in &data {
+            if !p.vf_matches(&d.r, &d.alt, d.start) {
+                continue;
+            }
+            let hgvsp = sval(d, "MaveDB_hgvs");
+            let is_p = hgvsp.as_deref().is_some_and(|h| h.contains(":p."));
+            let single = hgvsp.as_deref().is_some_and(|h| !h.contains(';'));
+            if self.single_aa && is_p && !single {
+                continue;
+            }
+            if is_p && single && self.single_aa && !self.aa_match(p, hgvsp.as_deref().unwrap()) {
+                continue;
+            }
+            if self.transcript_match {
+                let t = sval(d, "MaveDB_refseq").unwrap_or_default();
+                if !(t.is_empty() || self.transcripts_match(p, &t)) {
+                    continue;
+                }
+            }
+            let res: Vec<(String, V)> = self
+                .cols
+                .iter()
+                .map(|c| (c.clone(), d.result.iter().find(|(k, _)| k == c).map(|(_, v)| v.clone()).unwrap_or(V::Undef)))
+                .collect();
+            if self.json {
+                json.push(V::H(res));
+            } else {
+                for (k, v) in res {
+                    let s = match v {
+                        V::S(s) if crate::perl::truthy(Some(&s)) => s,
+                        _ => "NA".to_string(),
+                    };
+                    match lists.iter_mut().find(|(x, _)| *x == k) {
+                        Some(e) => e.1.push(s),
+                        None => lists.push((k, vec![s])),
+                    }
+                }
+            }
+        }
+        if self.json {
+            if json.is_empty() {
+                return Out::none();
+            }
+            return Out::Fields(vec![("MaveDB".into(), V::A(json))]);
+        }
+        Out::Fields(lists.into_iter().map(|(k, v)| (k, V::L(v))).collect())
+    }
+}
+
+// ----------------------------------------------------------- SpliceVault
+
+#[derive(Clone, Debug, Default)]
+struct SvRec {
+    start: i64,
+    r: String,
+    alt: String,
+    feature: String,
+    fields: Vec<(String, V)>,
+    top_events: Vec<String>,
+    /// the JSON output replaced the events list with a hash, in the cache
+    converted: Option<V>,
+}
+
+impl Rec for SvRec {
+    fn start(&self) -> i64 {
+        self.start
+    }
+    fn end(&self) -> i64 {
+        0
+    }
+}
+
+struct SpliceVault {
+    src: TabixSource<SvRec>,
+    json: bool,
+}
+
+fn splicevault(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let h = params_to_hash(&params)?;
+    let files: Vec<String> = h.values().cloned().collect();
+    if files.is_empty() {
+        return Err("ERROR: add Tabix-indexed file, for example:\n  --plugin SpliceVault,file=/path/to/SpliceVault_data_GRCh38.tsv.gz \n".into());
+    }
+    let mut src = TabixSource::open(&files)?.no_expand();
+    src.user_params(&h);
+    Ok(Box::new(SpliceVault { src, json: cfg.s("output_format") == Some("json") || cfg.on("json") || cfg.on("rest") }))
+}
+
+const SV_HEADER: [(&str, &str); 7] = [
+    ("SpliceVault_top_events", "List of SpliceVault top events with the following colon-separated fields per event: rank:type:transcript_impact:percent_of_supporting_samples:frame"),
+    ("SpliceVault_site_sample_count", "Number of SpliceVault annotated splicing samples"),
+    ("SpliceVault_site_max_depth", "Maximum number of reads seen in any one sample representing annotated splicing in GTEx"),
+    ("SpliceVault_out_of_frame_events", "Fraction of SpliceVault top events that cause a frameshift"),
+    ("SpliceVault_site_pos", "Genomic position of splice-site predicted to be lost by SpliceAI"),
+    ("SpliceVault_site_type", "Type of splice-site predicted to be lost by SpliceAI"),
+    ("SpliceVault_SpliceAI_delta", "SpliceVault-provided SpliceAI delta score"),
+];
+
+impl Plugin for SpliceVault {
+    fn name(&self) -> &str {
+        "SpliceVault"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        SV_HEADER.iter().map(|(k, d)| (k.to_string(), d.to_string())).collect()
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let Some(t) = p.transcript() else { return Out::none() };
+        let parse = |l: &str, _: &TabixFile| -> Option<SvRec> {
+            let v: Vec<&str> = l.split('\t').collect();
+            let g = |i: usize| v.get(i).map(|x| V::S(x.to_string())).unwrap_or(V::Undef);
+            let gs = |i: usize| v.get(i).copied().unwrap_or("").to_string();
+            let te = gs(9).replace(' ', "_").replace(';', ":");
+            let mut events: Vec<String> = te.split('|').map(String::from).collect();
+            while events.last().is_some_and(|x| x.is_empty()) {
+                events.pop();
+            }
+            Some(SvRec {
+                start: crate::perl::num(&gs(1)) as i64,
+                r: gs(2),
+                alt: gs(3),
+                feature: gs(4),
+                fields: vec![
+                    ("SpliceVault_site_sample_count".into(), g(10)),
+                    ("SpliceVault_site_max_depth".into(), g(11)),
+                    ("SpliceVault_SpliceAI_delta".into(), g(7)),
+                    ("SpliceVault_out_of_frame_events".into(), g(8)),
+                    ("SpliceVault_site_pos".into(), g(6)),
+                    ("SpliceVault_site_type".into(), g(5)),
+                ],
+                top_events: events,
+                converted: None,
+            })
+        };
+        let vf = p.vf;
+        let (s, e) = (vf.start - 2, vf.end);
+        let data = match self.src.get_data(&vf.chr, s, e, None, &parse) {
+            Ok(d) => d,
+            Err(e) => return Out::Die(e),
+        };
+        for (i, d) in data.iter().enumerate() {
+            if d.feature != t.id || !p.vf_matches(&d.r, &d.alt, d.start) {
+                continue;
+            }
+            let mut res = d.fields.clone();
+            if !self.json {
+                res.push(("SpliceVault_top_events".into(), V::L(d.top_events.clone())));
+                return Out::Fields(res);
+            }
+            if d.converted.is_some() {
+                return Out::Die("Not an ARRAY reference\n".into());
+            }
+            let mut ranks: Vec<(String, V)> = Vec::new();
+            for ev in &d.top_events {
+                let f: Vec<&str> = ev.split(':').collect();
+                let g = |i: usize| f.get(i).map(|x| V::S(x.to_string())).unwrap_or(V::Undef);
+                let rank = f.first().copied().unwrap_or("").to_string();
+                let entry = vec![
+                    ("site_type".to_string(), g(1)),
+                    ("transcript_impact".to_string(), g(2)),
+                    ("percent_of_supporting_samples".to_string(), g(3)),
+                    ("frame".to_string(), g(4)),
+                ];
+                match ranks.iter_mut().find(|(k, _)| *k == rank) {
+                    Some(x) => x.1 = V::H(entry),
+                    None => ranks.push((rank, V::H(entry))),
+                }
+            }
+            let conv = V::H(ranks);
+            self.src.update_cached(&vf.chr, s, e, None, |v| {
+                if let Some(x) = v.get_mut(i) {
+                    x.converted = Some(conv.clone());
+                }
+            });
+            res.push(("SpliceVault_top_events".into(), conv));
+            return Out::Fields(vec![("SpliceVault".into(), V::H(res))]);
+        }
+        Out::none()
     }
 }
