@@ -428,4 +428,19 @@ if vp:
         if os.path.isdir(os.path.join(vp, d)) and not os.path.exists(link):
             os.symlink(os.path.join(vp, d), link)
 
+# TranscriptAnnotator: chr pos ref alt transcript, then values
+p = os.path.join(out, "tr_annot.txt")
+with open(p, "w") as fh:
+    fh.write("#chrom\tpos\tref\talt\ttranscript\t score \tlabel\tnote\n")
+    rows = []
+    for pos, alt, tr, ra, aa, pp, csq in miss:
+        if rnd.random() < 0.2:
+            continue
+        t = tr if rnd.random() < 0.9 else "ENST00000000001"
+        note = rnd.choice(["", "x", " padded "])
+        rows.append((pos, ref_at(pos), alt, t, "%.3f" % rnd.random(), rnd.choice(["A", "B"]), note))
+    for row in sorted(rows):
+        fh.write("21\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n" % row)
+bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "2")
+
 print("plugin test data in", out)

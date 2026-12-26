@@ -171,3 +171,7 @@ pl_maxentscan_json | mixed21.vcf | --no_stats --json --plugin MaxEntScan,plugins
 pl_downstream      | mixed21.vcf | --no_stats --plugin Downstream
 pl_downstream_sh   | mixed21.vcf | --no_stats --shift_3prime 1 --plugin Downstream
 h_downstream       | mixed21.vcf | --no_stats --plugin Downstream --plugin MaxEntScan,plugins/maxEntScan,SWA,NCSS | h21
+pl_trannot         | mixed21.vcf | --no_stats --plugin TranscriptAnnotator,file=plugins/tr_annot.txt.gz
+pl_trannot_opts    | mixed21.vcf | --no_stats --tab --plugin TranscriptAnnotator,file=plugins/tr_annot.txt.gz,prefix=0,trim=0,cols=label:nope:note
+pl_trannot_json    | mixed21.vcf | --no_stats --json --plugin TranscriptAnnotator,file=plugins/tr_annot.txt.gz,prefix=TA,cols=score
+pl_trannot_bad     | mixed21.vcf | --no_stats --plugin TranscriptAnnotator,file=plugins/tr_annot.txt.gz,cols=nope
