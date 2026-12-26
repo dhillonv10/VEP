@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Compare vep-rs matrix outputs (testdata/rs/matrix) with VEP truth
+(testdata/truth/matrix).
+
+Lines that legitimately differ (timestamps, command lines, software versions)
+are dropped. Configurations where VEP's output order depends on Perl hash
+ordering are compared order-insensitively within each variant. JSON is
+compared semantically. Usage: matrix_compare.py [name-regex] [-v]
+"""
+import json
+import os
+import re
+import sys
+from collections import Counter
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+T = os.path.join(ROOT, "testdata/truth/matrix")
+R = os.path.join(ROOT, "testdata/rs/matrix")
+
+# outputs whose per-variant line order is Perl-hash-order random
+UNORDERED = {"pick_allele", "per_gene", "pick_allele_gene", "individual", "individual_zyg", "process_ref_homs"}
+
+DROP = re.compile(
+    r"^(## Output produced at|## Using API version|## VEP command-line|##VEP-command-line|##VEP=|"
+    r"## ensembl|## vep-rs|## BioPerl|## HGNC|## sift|## polyphen|## gencode|## genebuild|## assembly|"
+    r"## regbuild|## COSMIC|## ClinVar|## dbSNP|## 1000genomes|## gnomAD|## COSMIC)"
+)
+
+
+def load(path):
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        return [l.rstrip("\n") for l in f if not DROP.match(l)]
+
+
+def zyg_norm(line):
+    # ZYG / IND lists are Perl-hash ordered
+    return re.sub(r"(ZYG=)([^;\t]+)", lambda m: m.group(1) + ",".join(sorted(m.group(2).split(","))), line)
+
+
+def vcf_norm(line, unordered):
+    if line.startswith("#"):
+        return line
+    f = line.split("\t")
+    if len(f) > 7 and unordered:
+        parts = f[7].split(";")
+        out = []
+        for p in parts:
+            if "=" in p:
+                k, v = p.split("=", 1)
+                if k in ("CSQ", "ANN"):
+                    v = ",".join(sorted(v.split(",")))
+                out.append(k + "=" + v)
+            else:
+                out.append(p)
+        f[7] = ";".join(out)
+    return "\t".join(f)
+
+
+def group_key(line):
+    return line.split("\t")[0]
+
+
+def compare_lines(name, t, r, unordered, verbose):
+    if unordered:
+        t = [zyg_norm(x) for x in t]
+        r = [zyg_norm(x) for x in r]
+        if name.startswith("individual_zyg") or any(l.startswith("##fileformat") for l in t[:1]):
+            t = [vcf_norm(x, True) for x in t]
+            r = [vcf_norm(x, True) for x in r]
+        # group consecutive lines per (variant, sample) and compare as multisets
+        def groups(lines):
+            out, cur, key = [], [], None
+            for l in lines:
+                k = group_key(l) if not l.startswith("#") else l
+                if k != key and cur:
+                    out.append(sorted(cur))
+                    cur = []
+                key = k
+                cur.append(l)
+            if cur:
+                out.append(sorted(cur))
+            return [x for g in out for x in g]
+        t, r = groups(t), groups(r)
+    n = max(len(t), len(r))
+    diffs = [(i, t[i] if i < len(t) else None, r[i] if i < len(r) else None) for i in range(n) if (t[i] if i < len(t) else None) != (r[i] if i < len(r) else None)]
+    return len(t), diffs
+
+
+def json_canon(o):
+    return json.dumps(o, sort_keys=True)
+
+
+def compare_json(t, r):
+    diffs = []
+    n = max(len(t), len(r))
+    for i in range(n):
+        a = json.loads(t[i]) if i < len(t) else None
+        b = json.loads(r[i]) if i < len(r) else None
+        if a != b:
+            diffs.append((i, json_canon(a), json_canon(b)))
+    return len(t), diffs
+
+
+def warnings(path):
+    if not os.path.exists(path):
+        return Counter()
+    with open(path) as f:
+        return Counter(l.rstrip("\n") for l in f if "Parent entries" not in l)
+
+
+def stats_norm(lines):
+    out = []
+    for l in lines:
+        if re.match(r"^(Start time|End time|Run time|Command line options|VEP version|vep-rs version|Input file|Output file)\t", l):
+            continue
+        l = re.sub(r"<td>(Start time|End time|Run time|Command line options|VEP version \(API\)|vep-rs version|Input file|Output file)</td><td>.*?</td>", "", l)
+        out.append(l)
+    return out
+
+
+def main():
+    pat = re.compile(sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ".")
+    verbose = "-v" in sys.argv
+    names = sorted({f[:-4] for f in os.listdir(T) if f.endswith(".out")})
+    total_bad = 0
+    for name in names:
+        if not pat.search(name):
+            continue
+        t = load(os.path.join(T, name + ".out"))
+        r = load(os.path.join(R, name + ".out"))
+        if r is None:
+            print(f"{name:20s} MISSING")
+            total_bad += 1
+            continue
+        if name.startswith("json"):
+            n, d = compare_json(t, r)
+        else:
+            n, d = compare_lines(name, t, r, name in UNORDERED, verbose)
+        wt = warnings(os.path.join(T, name + ".out_warnings.txt"))
+        wr = warnings(os.path.join(R, name + ".out_warnings.txt"))
+        wd = (wt - wr) + (wr - wt)
+        extra = ""
+        for ext in ("stats.txt", "stats.html"):
+            tp, rp = os.path.join(T, f"{name}.{ext}"), os.path.join(R, f"{name}.{ext}")
+            if os.path.exists(tp):
+                st, sr = stats_norm(load(tp)), stats_norm(load(rp) or [])
+                sd = sum(1 for i in range(max(len(st), len(sr))) if (st[i] if i < len(st) else None) != (sr[i] if i < len(sr) else None))
+                extra += f" {ext}:{'OK' if sd == 0 else str(sd) + ' diff'}"
+                if sd and verbose:
+                    for i in range(max(len(st), len(sr))):
+                        a = st[i] if i < len(st) else None
+                        b = sr[i] if i < len(sr) else None
+                        if a != b:
+                            print(f"   stats {i}\n     T: {str(a)[:3000]}\n     R: {str(b)[:3000]}")
+                            break
+        status = "OK" if not d and not wd else "DIFF"
+        if d or wd:
+            total_bad += 1
+        print(f"{name:20s} {status:4s} lines={n} diffs={len(d)} warn_diffs={sum(wd.values())}{extra}")
+        if verbose:
+            for i, a, b in d[:8]:
+                print(f"   @{i}\n     T: {a}\n     R: {b}")
+            for w, c in list(wd.items())[:8]:
+                print(f"   W {'T' if wt[w] > wr[w] else 'R'}: {w}")
+    sys.exit(1 if total_bad else 0)
+
+
+if __name__ == "__main__":
+    main()

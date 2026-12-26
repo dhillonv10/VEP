@@ -67,6 +67,8 @@ pub struct Vf {
     /// Given reference (for --use_given_ref / use_transcript_ref).
     pub given_ref: Option<String>,
     pub nearest: Vec<String>,
+    /// VariationFeature {class_SO_term} once cached (survives --minimal rejoin).
+    pub class_cache: Option<String>,
 }
 
 impl Vf {
@@ -97,6 +99,9 @@ impl Vf {
     }
 
     pub fn class_so_term(&self) -> String {
+        if let Some(c) = &self.class_cache {
+            return c.clone();
+        }
         if let Some(sv) = &self.sv {
             return sv.class_so_term.clone();
         }

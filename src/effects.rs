@@ -362,7 +362,7 @@ struct Coords {
     tl_e: Option<i64>,
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 struct Pre {
     complete_overlap: bool,
     ref_length: i64,
@@ -393,6 +393,15 @@ struct IntronFx {
 
 /// Per transcript/allele evaluation state (BaseTranscriptVariationAllele).
 struct Tva<'a> {
+    /// The 3' shift length when predicting on the shifted variant: VEP's
+    /// _inv_start_altered adds it to already-shifted cDNA coordinates.
+    inv_shift: i64,
+    /// Unshifted VF start: _intron_effects also tests the unshifted region.
+    unshifted_vs: Option<i64>,
+    /// Upstream/downstream predicate distances (VariationEffect globals,
+    /// set from --distance, plus the VF's maximum 3' shift length).
+    up_dist: i64,
+    down_dist: i64,
     tr: &'a Transcript,
     sq: &'a TrSeqs,
     vs: i64,
@@ -534,7 +543,12 @@ impl<'a> Tva<'a> {
         Some(pep)
     }
 
-    fn new(tr: &'a Transcript, sq: &'a TrSeqs, vs: i64, ve: i64, ref_vfs: &str, alt_vfs: &str) -> Tva<'a> {
+    fn new_with(tr: &'a Transcript, sq: &'a TrSeqs, vs: i64, ve: i64, ref_vfs: &str, alt_vfs: &str, opts: &Options) -> Tva<'a> {
+        Self::build(tr, sq, vs, ve, ref_vfs, alt_vfs, opts.up + opts.max_shift, opts.down + opts.max_shift)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(tr: &'a Transcript, sq: &'a TrSeqs, vs: i64, ve: i64, ref_vfs: &str, alt_vfs: &str, up_dist: i64, down_dist: i64) -> Tva<'a> {
         let mut t = Tva {
             tr,
             sq,
@@ -564,6 +578,10 @@ impl<'a> Tva<'a> {
             c_ins_del_start: Cell::new(None),
             prediction: false,
             remove_hgvsp_version: false,
+            up_dist,
+            down_dist,
+            inv_shift: 0,
+            unshifted_vs: None,
         };
         let (cdna, cds, c) = t.coords_at(0);
         t.cdna = cdna;
@@ -707,7 +725,15 @@ impl<'a> Tva<'a> {
                     fx.within_frameshift_intron = true;
                     continue;
                 }
-                if overlap(r_start, r_end, is + 2, iend - 2) || (insertion && (r_start == is + 2 || r_end == iend - 2)) {
+                let (us, ue) = match self.unshifted_vs {
+                    Some(u) => (u + rs, u + re),
+                    None => (r_start, r_end),
+                };
+                if overlap(r_start, r_end, is + 2, iend - 2)
+                    || (insertion && (r_start == is + 2 || r_end == iend - 2))
+                    || overlap(us, ue, is + 2, iend - 2)
+                    || (insertion && (us == is + 2 || ue == iend - 2))
+                {
                     fx.intronic = true;
                 }
                 let (s, e) = if r_start > r_end { (r_end, r_start) } else { (r_start, r_end) };
@@ -893,11 +919,11 @@ impl<'a> Tva<'a> {
     }
 
     fn upstream(&self) -> bool {
-        if self.tr.strand == 1 { self.before_start(UPSTREAM_DISTANCE) } else { self.after_end(UPSTREAM_DISTANCE) }
+        if self.tr.strand == 1 { self.before_start(self.up_dist) } else { self.after_end(self.up_dist) }
     }
 
     fn downstream(&self) -> bool {
-        if self.tr.strand == 1 { self.after_end(DOWNSTREAM_DISTANCE) } else { self.before_start(DOWNSTREAM_DISTANCE) }
+        if self.tr.strand == 1 { self.after_end(self.down_dist) } else { self.before_start(self.down_dist) }
     }
 
     fn before_start(&self, d: i64) -> bool {
@@ -994,6 +1020,7 @@ impl<'a> Tva<'a> {
         if s == 0 || e == 0 {
             return false;
         }
+        let (s, e) = (s + self.inv_shift, e + self.inv_shift);
         let Some(utr) = self.sq.five_utr.as_deref() else { return false };
         let full = format!("{}{}", utr, self.sq.translateable);
         if e > full.len() as i64 {
@@ -1241,6 +1268,7 @@ impl<'a> Tva<'a> {
             Upstream => self.upstream(),
             Downstream => self.downstream(),
             Intergenic | SequenceVariant => false,
+            _ => false,
         }
     }
 
@@ -1338,7 +1366,7 @@ fn trim_seqs(r: &str, a: &str) -> (String, String) {
     (String::from_utf8_lossy(r).into_owned(), String::from_utf8_lossy(a).into_owned())
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Options {
     pub hgvsc: bool,
     pub hgvsp: bool,
@@ -1347,6 +1375,30 @@ pub struct Options {
     pub prediction: bool,
     pub remove_hgvsp_version: bool,
     pub is_reference: bool,
+    /// --shift_3prime 1: consequences are predicted on the shifted variant.
+    pub shift_3prime: bool,
+    pub up: i64,
+    pub down: i64,
+    /// get_max_shift_length: added to the up/downstream distances.
+    pub max_shift: i64,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options {
+            hgvsc: false,
+            hgvsp: false,
+            numbers: false,
+            no_escape: false,
+            prediction: false,
+            remove_hgvsp_version: false,
+            is_reference: false,
+            shift_3prime: false,
+            up: UPSTREAM_DISTANCE,
+            down: DOWNSTREAM_DISTANCE,
+            max_shift: 0,
+        }
+    }
 }
 
 /// Annotate one allele against one transcript.
@@ -1361,9 +1413,69 @@ pub fn annotate(
     shift: Option<&Shift>,
     opts: &Options,
 ) -> TvaOut {
-    let mut t = Tva::new(tr, sq, vs, ve, ref_vfs, alt_vfs);
+    // With --shift_3prime the predicates, positions and alleles are those of
+    // the variant shifted 3' relative to the transcript; HGVS is computed from
+    // the unshifted variant and the shift.
+    let shifted = match shift {
+        Some(sh) if opts.shift_3prime && !opts.is_reference && sh.length != 0 => {
+            let off = sh.length * tr.strand;
+            // shift_feature_seqs rotates the feature sequence by
+            // seq_length - shift_length on the reverse strand, which is no
+            // rotation at all once the shift is longer than the allele.
+            let orig = if var_class == "deletion" { ref_vfs } else { alt_vfs };
+            let seq_len = orig.len() as i64;
+            let rotated = if tr.strand == -1 && sh.length > seq_len { orig.to_string() } else { sh.shifted_allele.clone() };
+            let (r, a) = if var_class == "deletion" {
+                (rotated, alt_vfs.to_string())
+            } else {
+                (ref_vfs.to_string(), rotated)
+            };
+            Some((vs + off, ve + off, r, a))
+        }
+        _ => None,
+    };
+    let mut t = match &shifted {
+        Some((s, e, r, a)) => Tva::new_with(tr, sq, *s, *e, r, a, opts),
+        None => Tva::new_with(tr, sq, vs, ve, ref_vfs, alt_vfs, opts),
+    };
     t.prediction = opts.prediction;
     t.remove_hgvsp_version = opts.remove_hgvsp_version;
+    if shifted.is_some() {
+        t.inv_shift = shift.map(|s| s.length).unwrap_or(0);
+        t.unshifted_vs = Some(vs);
+        t.compute_intron_effects();
+    }
+    let t0 = if shifted.is_some() {
+        let mut t0 = Tva::new_with(tr, sq, vs, ve, ref_vfs, alt_vfs, opts);
+        // the TVA's pre-consequence predicates, and the predicate results
+        // HGVS reuses from its cache, are those of the shifted variant
+        t0.pre = t.pre.clone();
+        t.start_lost();
+        t.stop_lost();
+        t.stop_retained();
+        t.stop_gained();
+        t.partial_codon();
+        t.frameshift();
+        t.ins_del_stop_altered();
+        t.ins_del_start_altered();
+        for (dst, src) in [
+            (&t0.c_start_lost, &t.c_start_lost),
+            (&t0.c_stop_lost, &t.c_stop_lost),
+            (&t0.c_stop_retained, &t.c_stop_retained),
+            (&t0.c_stop_gained, &t.c_stop_gained),
+            (&t0.c_partial, &t.c_partial),
+            (&t0.c_frameshift, &t.c_frameshift),
+            (&t0.c_ins_del_stop, &t.c_ins_del_stop),
+            (&t0.c_ins_del_start, &t.c_ins_del_start),
+        ] {
+            dst.set(src.get());
+        }
+        t0.prediction = opts.prediction;
+        t0.remove_hgvsp_version = opts.remove_hgvsp_version;
+        Some(t0)
+    } else {
+        None
+    };
     let mut out = TvaOut { consequences: t.consequences(), within_cds: t.within_cds(), ..Default::default() };
     let pre = &t.pre;
     if pre.coding {
@@ -1399,14 +1511,15 @@ pub fn annotate(
             }
         }
         let offset = shift.map(|s| s.length).unwrap_or(0);
+        let th = t0.as_ref().unwrap_or(&t);
         if opts.hgvsc && !opts.is_reference {
-            out.hgvsc = crate::hgvs::hgvs_transcript(&t.hgvs_ctx(), shift, var_class);
+            out.hgvsc = crate::hgvs::hgvs_transcript(&th.hgvs_ctx(), shift, var_class);
             if offset != 0 && out.hgvsc.is_some() {
                 out.hgvs_offset = Some(offset * tr.strand);
             }
         }
         if opts.hgvsp && !opts.is_reference {
-            out.hgvsp = t.hgvs_protein(shift, var_class).map(|p| if opts.no_escape { p } else { p.replace('=', "%3D") });
+            out.hgvsp = th.hgvs_protein(shift, var_class).map(|p| if opts.no_escape { p } else { p.replace('=', "%3D") });
             if offset != 0 && out.hgvsp.is_some() {
                 out.hgvs_offset = Some(offset * tr.strand);
             }

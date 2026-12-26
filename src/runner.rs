@@ -952,6 +952,7 @@ impl Runner {
             let mut map: HashMap<usize, usize> = HashMap::new();
             for (i, (mut vf, a)) in vfs.into_iter().zip(anns.into_iter()).enumerate() {
                 if vf.first {
+                    vf.class_cache = Some(vf.class_so_term());
                     vf.allele_string = vf.original_allele_string.clone().unwrap_or(vf.allele_string);
                     vf.start = vf.original_start.unwrap_or(vf.start);
                     vf.end = vf.original_end.unwrap_or(vf.end);
@@ -960,7 +961,7 @@ impl Runner {
                     keep_a.push(a);
                 } else if let Some(fi) = vf.merge_with {
                     let ti = map[&fi];
-                    of::rejoin(&mut keep_a[ti], a, &vf.allele_string);
+                    of::rejoin(&mut keep_a[ti], a, &vf.allele_string, (vf.start, vf.end));
                 } else {
                     keep_v.push(vf);
                     keep_a.push(a);

@@ -262,6 +262,10 @@ pub struct Ann {
     pub r: TvaOut,
     pub shift: Option<Shift>,
     pub pick: bool,
+    /// Coordinates of the split VF this allele was annotated on, when it was
+    /// merged into another VF by --minimal rejoin (VEP keeps the piece as
+    /// the TranscriptVariation's variation feature).
+    pub vf_coords: Option<(i64, i64)>,
 }
 
 /// One VariationFeatureOverlap (a transcript, or the intergenic region).
@@ -325,7 +329,12 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
         prediction: oc.hgvsp_use_prediction,
         remove_hgvsp_version: oc.remove_hgvsp_version,
         is_reference: false,
+        shift_3prime: oc.shift_3prime,
+        up: oc.up,
+        down: oc.down,
+        max_shift: 0,
     };
+    let mut opts = opts;
     let want_shift = oc.hgvsc || oc.hgvsp || oc.shift_3prime;
     let mut out = VfAnn::default();
     if let Some(ctx) = ctx {
@@ -333,13 +342,40 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
         let flank = up.max(down);
         let (lo, hi) = (vf.start.min(vf.end), vf.start.max(vf.end));
         let mut shift_cache: HashMap<(String, i64), Option<Shift>> = HashMap::new();
-        for ti in ctx.index.query(lo, hi, flank) {
-            let tr: &Transcript = &ctx.index.transcripts[ti];
-            let fs = tr.start - if tr.strand == 1 { up } else { down };
-            let fe = tr.end + if tr.strand == 1 { down } else { up };
-            if !overlap(vf.start, vf.end, fs, fe) {
-                continue;
+        let overlapping: Vec<usize> = ctx
+            .index
+            .query(lo, hi, flank)
+            .into_iter()
+            .filter(|&ti| {
+                let tr: &Transcript = &ctx.index.transcripts[ti];
+                let fs = tr.start - if tr.strand == 1 { up } else { down };
+                let fe = tr.end + if tr.strand == 1 { down } else { up };
+                overlap(vf.start, vf.end, fs, fe)
+            })
+            .collect();
+        if oc.shift_3prime {
+            // TranscriptVariation::new shifts every allele for every
+            // transcript before any consequence is predicted, so the
+            // up/downstream predicates see the VF's maximum shift length.
+            let mut max = 0;
+            for &ti in &overlapping {
+                let strand = ctx.index.transcripts[ti].strand;
+                for (seq, is_ref, _) in &alleles {
+                    if *is_ref {
+                        continue;
+                    }
+                    let sh = shift_cache
+                        .entry((seq.clone(), strand))
+                        .or_insert_with(|| genomic_shift(ctx.seq, vf.start, vf.end, &ref_seq, seq, var_class, strand));
+                    if let Some(sh) = sh {
+                        max = max.max(sh.length);
+                    }
+                }
             }
+            opts.max_shift = max;
+        }
+        for ti in overlapping {
+            let tr: &Transcript = &ctx.index.transcripts[ti];
             let sq = ctx.tr_seqs(ti);
             let mut anns = Vec::new();
             let mut affects_cds = false;
@@ -360,7 +396,7 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
                 if !*is_ref && r.within_cds {
                     affects_cds = true;
                 }
-                anns.push(Ann { tr: Some(ti), allele: seq.clone(), allele_number: *num, is_reference: *is_ref, r, shift, pick: false });
+                anns.push(Ann { tr: Some(ti), allele: seq.clone(), allele_number: *num, is_reference: *is_ref, r, shift, pick: false, vf_coords: None });
             }
             out.tvs.push(Vfo { key: tr.id.clone(), tr: Some(ti), alleles: anns, affects_cds });
         }
@@ -373,7 +409,15 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
                 continue;
             }
             let r = TvaOut { consequences: vec![Csq::Intergenic], ..Default::default() };
-            anns.push(Ann { tr: None, allele: seq.clone(), allele_number: *num, is_reference: *is_ref, r, shift: None, pick: false });
+            // IntergenicVariationAllele_to_output_hash runs genomic_shift
+            // when shifting with --shift_genomic
+            let shift = match ctx {
+                Some(ctx) if oc.shift_3prime && oc.shift_genomic && !*is_ref => {
+                    genomic_shift(ctx.seq, vf.start, vf.end, &ref_seq, seq, var_class, 1)
+                }
+                _ => None,
+            };
+            anns.push(Ann { tr: None, allele: seq.clone(), allele_number: *num, is_reference: *is_ref, r, shift, pick: false, vf_coords: None });
         }
         out.intergenic = Some(Vfo { key: String::new(), tr: None, alleles: anns, affects_cds: false });
     }
@@ -382,9 +426,12 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
 
 /// rejoin_variants_in_InputBuffer: merge the annotations of split
 /// multi-allelic records back into the first piece.
-pub fn rejoin(first: &mut VfAnn, other: VfAnn, other_allele_string: &str) {
+pub fn rejoin(first: &mut VfAnn, other: VfAnn, other_allele_string: &str, coords: (i64, i64)) {
     for mut tv in other.tvs {
         tv.key = format!("{}_{}", other_allele_string, tv.key);
+        for a in tv.alleles.iter_mut() {
+            a.vf_coords = Some(coords);
+        }
         first.tvs.push(tv);
     }
     first.tvs.sort_by(|a, b| a.key.cmp(&b.key));
@@ -426,7 +473,7 @@ fn pick_info(idx: usize, a: &Ann, ctx: Option<&ChromCtx>) -> PickInfo {
         v.insert("mane_plus_clinical", if tr.mane_plus_clinical { 0 } else { 1 });
         v.insert("canonical", if tr.canonical { 0 } else { 1 });
         v.insert("biotype", if tr.biotype == "protein_coding" { 0 } else { 1 });
-        v.insert("ccds", if tr.ccds.as_deref().is_some_and(|c| c != "-") { 0 } else { 1 });
+        v.insert("ccds", if !ctx.vep_compat && tr.ccds.as_deref().is_some_and(|c| c != "-") { 0 } else { 1 });
         match tr.source.to_lowercase().as_str() {
             "ensembl" => {
                 v.insert("ensembl", 0);
@@ -763,7 +810,8 @@ pub fn vfoa_hash(
         _ => vec![],
     };
     if cons_terms.iter().any(|t| t == "upstream_gene_variant" || t == "downstream_gene_variant") {
-        let d = [vf.start - tr.start, vf.start - tr.end, vf.end - tr.start, vf.end - tr.end].iter().map(|x| x.abs()).min().unwrap();
+        let (vs, ve) = a.vf_coords.unwrap_or((vf.start, vf.end));
+        let d = [vs - tr.start, vs - tr.end, ve - tr.start, ve - tr.end].iter().map(|x| x.abs()).min().unwrap();
         h.insert("DISTANCE".into(), V::S(d.to_string()));
     }
     if oc.symbol {

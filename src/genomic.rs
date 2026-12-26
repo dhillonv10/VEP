@@ -176,6 +176,9 @@ pub fn hgvs_genomic(vf: &Vf, chrom: &[u8], ref_name: &str) -> HashMap<String, St
         let mut ref_allele = original_ref.clone();
         let mut offset = 0;
         let mut lookup_order = 1;
+        // Perl takes $check_allele before trimming: substitutions in a
+        // multi-allelic record keep the untrimmed allele.
+        let untrimmed = allele.clone();
         if multi {
             let (os, oe) = (chr_start, chr_end);
             let (r, a, s, e, _) = trim_sequences(&original_ref, &allele, chr_start, chr_end, false);
@@ -187,7 +190,7 @@ pub fn hgvs_genomic(vf: &Vf, chrom: &[u8], ref_name: &str) -> HashMap<String, St
             ref_end = orig_re + (chr_end - oe);
         }
         let var_class = var_allele_class(&format!("{ref_allele}/{allele}"));
-        let mut check = allele.clone();
+        let mut check = untrimmed;
         if var_class == "deletion" || var_class == "insertion" {
             let mut to_check = if var_class == "deletion" { ref_allele.clone() } else { allele.clone() };
             if flip {
