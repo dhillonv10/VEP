@@ -401,20 +401,7 @@ impl MaxEntScan {
 
     /// the TVA's feature_seq ('' for a deletion)
     fn feature_seq(p: &Pctx, tr_strand: i64) -> String {
-        let mut a = match &p.a.shift {
-            Some(s) if s.length > 0 && !s.shifted_allele.is_empty() && p.a.allele != "-" => s.shifted_allele.clone(),
-            _ => {
-                let a = p.a.allele.clone();
-                if p.vf.strand < 0 && a != "-" { crate::seq::revcomp(&a) } else { a }
-            }
-        };
-        if a == "-" {
-            return String::new();
-        }
-        if tr_strand < 0 {
-            a = crate::seq::revcomp(&a);
-        }
-        a
+        super::protein::tva_feature_seq(p, tr_strand)
     }
 
     fn get_seqs(p: &Pctx, s: i64, e: i64, tr_strand: i64) -> (Option<String>, Option<String>) {

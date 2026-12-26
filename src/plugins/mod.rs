@@ -11,6 +11,7 @@ use crate::variant::Vf;
 
 mod dbnsfp;
 mod genes;
+mod protein;
 mod scores;
 mod simple;
 mod splice;
@@ -182,6 +183,7 @@ fn registry() -> Vec<(&'static str, Ctor)> {
     r.extend(genes::registry());
     r.extend(splice::registry());
     r.extend(dbnsfp::registry());
+    r.extend(protein::registry());
     r
 }
 

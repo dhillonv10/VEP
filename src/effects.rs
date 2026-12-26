@@ -1657,6 +1657,16 @@ pub fn annotate(
                 ) {
                     out.codons = Some(format!("{rd}/{ad}"));
                 }
+                // codon() runs shift_feature_seqs, which rotates the
+                // variation_feature_seq the Allele column shows
+                if let (Some(sh), true) = (shift.filter(|_| shifted.is_some()), t.c.tl_s.unwrap_or(0) != 0 && t.c.tl_e.unwrap_or(0) != 0) {
+                    let n = if tr.strand == -1 { seq_length(alt_vfs).unwrap_or(0) - sh.length } else { sh.length };
+                    if n > 0 && alt_vfs != "-" && !alt_vfs.is_empty() && is_all_nucleotides(alt_vfs) {
+                        let a = if opts.vf_strand < 0 { revcomp(alt_vfs) } else { alt_vfs.to_string() };
+                        let k = (n % a.len() as i64) as usize;
+                        out.allele_override = Some(format!("{}{}", &a[k..], &a[..k]));
+                    }
+                }
                 out.cds_position = Some(format_coords(t.c.cds_s, t.c.cds_e));
                 out.protein_position = Some(format_coords(t.c.tl_s, t.c.tl_e));
             }

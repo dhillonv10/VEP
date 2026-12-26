@@ -168,3 +168,6 @@ pl_maxentscan      | mixed21.vcf | --no_stats --plugin MaxEntScan,plugins/maxEnt
 pl_maxentscan_all  | mixed21.vcf | --no_stats --plugin MaxEntScan,plugins/maxEntScan,SWA,NCSS
 pl_maxentscan_verb | mixed21.vcf | --no_stats --tab --plugin MaxEntScan,plugins/maxEntScan,SWA,NCSS,verbose
 pl_maxentscan_json | mixed21.vcf | --no_stats --json --plugin MaxEntScan,plugins/maxEntScan,verbose
+pl_downstream      | mixed21.vcf | --no_stats --plugin Downstream
+pl_downstream_sh   | mixed21.vcf | --no_stats --shift_3prime 1 --plugin Downstream
+h_downstream       | mixed21.vcf | --no_stats --plugin Downstream --plugin MaxEntScan,plugins/maxEntScan,SWA,NCSS | h21
