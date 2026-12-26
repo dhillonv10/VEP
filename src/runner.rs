@@ -322,6 +322,7 @@ pub struct Runner {
     /// Last mate chromosome sequence loaded for breakend transcripts.
     mate_seq: Option<(String, Arc<Vec<u8>>)>,
     cache: Option<CacheState>,
+    variation: Option<crate::colocated::VariationCache>,
 }
 
 /// The resident part of a VEP cache.
@@ -329,6 +330,9 @@ struct CacheState {
     dir: crate::cache::CacheDir,
     /// chromosome -> region index -> transcripts (file order)
     loaded: HashMap<String, std::collections::BTreeMap<i64, Vec<Transcript>>>,
+    /// loaded regions, least recently used first
+    lru: std::collections::VecDeque<(String, i64)>,
+    max_regions: usize,
     filter: Option<crate::filter::FilterSet>,
     gencode_basic: bool,
     gencode_primary: bool,
@@ -350,6 +354,8 @@ impl CacheState {
         Ok(CacheState {
             dir,
             loaded: HashMap::new(),
+            lru: Default::default(),
+            max_regions: 24,
             filter,
             gencode_basic: cfg.on("gencode_basic"),
             gencode_primary: cfg.on("gencode_primary"),
@@ -448,6 +454,7 @@ impl Runner {
             return Err("ERROR: --database (live Ensembl MySQL) is not available in this build yet; use --gff/--gtf with --fasta".into());
         }
         let mut cache: Option<CacheState> = None;
+        let mut variation: Option<crate::colocated::VariationCache> = None;
         if cfg.on("cache") {
             let root = cfg.s("dir_cache").or(cfg.s("dir")).unwrap_or(".").to_string();
             let cd = crate::cache::CacheDir::open(&crate::cache::CacheOpts {
@@ -493,6 +500,15 @@ impl Runner {
                 && !cd.variation_cols.iter().any(|c| c == "gnomADe")
             {
                 return Err("ERROR: gnomAD data is not available in this cache\n".into());
+            }
+            if cfg.on("check_existing") && !cd.variation_cols.is_empty() {
+                variation = Some(crate::colocated::VariationCache::new(
+                    cd.dir.clone(),
+                    cd.variation_cols.clone(),
+                    cfg.s("failed").and_then(crate::config::perl_num).unwrap_or(0.0),
+                    cfg.on("exclude_null_alleles"),
+                    cfg.on("no_check_alleles"),
+                ));
             }
             cache = Some(CacheState::new(cd, &cfg)?);
         }
@@ -635,6 +651,7 @@ impl Runner {
             cur_seq: None,
             mate_seq: None,
             cache,
+            variation,
         })
     }
 
@@ -682,18 +699,14 @@ impl Runner {
                 }
             }
         }
-        // clean_cache
+        // VEP's clean_cache keeps only this buffer's regions; we keep the
+        // most recently used ones too (the vis filter makes the extra
+        // transcripts invisible), so unsorted input does not reparse files.
         let mut changed: HashSet<String> = HashSet::new();
-        for (chr, regs) in cache.loaded.iter_mut() {
-            let keep = want.get(chr);
-            let before = regs.len();
-            regs.retain(|r, _| keep.is_some_and(|k| k.contains(r)));
-            if regs.len() != before {
-                changed.insert(chr.clone());
-            }
-        }
         for (chr, regs) in &want {
             for &r in regs {
+                cache.lru.retain(|(c, x)| !(c == chr && *x == r));
+                cache.lru.push_back((chr.clone(), r));
                 let have = cache.loaded.get(chr).is_some_and(|m| m.contains_key(&r));
                 if !have {
                     let trs = cache.dir.load_region(chr, r)?;
@@ -701,6 +714,14 @@ impl Runner {
                     cache.loaded.entry(chr.clone()).or_default().insert(r, trs);
                     changed.insert(chr.clone());
                 }
+            }
+        }
+        let keep = cache.max_regions.max(want.values().map(|v| v.len()).sum());
+        while cache.lru.len() > keep {
+            let (c, r) = cache.lru.pop_front().unwrap();
+            if let Some(m) = cache.loaded.get_mut(&c) {
+                m.remove(&r);
+                changed.insert(c);
             }
         }
         for chr in changed {
@@ -1278,6 +1299,13 @@ impl Runner {
     fn process_buffer(&mut self, vfs: Vec<Vf>, out: &mut Box<dyn Write>) -> Result<(), String> {
         let (mut vfs, rejoin) = if self.oc.minimal { self.split_variants(vfs) } else { (vfs, false) };
         self.load_cache_regions(&vfs)?;
+        if self.variation.is_some() {
+            for vf in vfs.iter_mut().filter(|v| !v.is_sv()) {
+                let key = self.chrom_key(&vf.chr).unwrap_or_else(|| vf.chr.clone());
+                let v = self.variation.as_mut().unwrap();
+                vf.existing = Some(v.lookup(&key, vf.start, vf.end, vf.strand, &vf.allele_string));
+            }
+        }
         let chr = vfs[0].chr.clone();
         let key = self.chrom_key(&chr);
         let seq = self.chrom_seq(&chr);

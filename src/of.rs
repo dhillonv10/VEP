@@ -121,6 +121,13 @@ pub struct OutCfg {
     pub sift: Option<String>,
     pub polyphen: Option<String>,
     pub polyphen_analysis: String,
+    pub var_synonyms: bool,
+    pub clinvar_somatic_classification: bool,
+    pub clin_sig_allele: bool,
+    pub pubmed: bool,
+    pub max_af: bool,
+    /// enabled %FREQUENCY_KEYS groups
+    pub freq_groups: Vec<String>,
 }
 
 pub const VCF_COLS: &[&str] = &[
@@ -237,6 +244,12 @@ impl OutCfg {
             sift: cfg.s("sift").filter(|v| cfg.on("sift") && !v.is_empty()).map(|v| v.to_string()),
             polyphen: cfg.s("polyphen").filter(|v| cfg.on("polyphen") && !v.is_empty()).map(|v| v.to_string()),
             polyphen_analysis: cfg.str_or("polyphen_analysis", "humvar").to_string(),
+            var_synonyms: cfg.on("var_synonyms"),
+            clinvar_somatic_classification: cfg.on("clinvar_somatic_classification"),
+            clin_sig_allele: cfg.s("clin_sig_allele").map(|v| v != "0").unwrap_or(true),
+            pubmed: cfg.on("pubmed"),
+            max_af: cfg.on("max_af"),
+            freq_groups: crate::colocated::FREQUENCY_KEYS.iter().filter(|(g, _)| cfg.on(g)).map(|(g, _)| g.to_string()).collect(),
             vcf_info_field: cfg.s("vcf_info_field").filter(|s| !s.is_empty()).unwrap_or("CSQ").to_string(),
             flag_fields: ff,
             fields,
@@ -1032,6 +1045,15 @@ pub fn vfoa_hash(
             }
         }
     }
+    if oc.fmt != OutFmt::Json {
+        if let Some(ex) = &vf.existing {
+            add_colocated_variant_info(&mut h, ex, oc, &allele);
+            let unshifted = a.shift.as_ref().map(|_| a.allele.clone());
+            for e in ex {
+                add_colocated_frequency_data(&mut h, e, oc, &allele, unshifted.as_deref());
+            }
+        }
+    }
     let Some((ctx, ti)) = ctx.and_then(|c| c.at(a)) else {
         // IntergenicVariationAllele
         if oc.shift_3prime && oc.shift_genomic {
@@ -1091,9 +1113,7 @@ pub fn vfoa_hash(
         }
         h.insert("Protein_position".into(), V::S(c));
     }
-    if a.r.coding && a.r.cds_position.is_some() {
-        add_sift_polyphen(&mut h, a, oc, tr);
-    }
+    add_sift_polyphen(&mut h, a, oc, tr);
     if let Some(x) = &a.r.hgvsc {
         h.insert("HGVSc".into(), V::S(x.clone()));
     }
@@ -1273,9 +1293,224 @@ fn base_transcript_hash(h: &mut Hash, a: &Ann, vf: &Vf, oc: &OutCfg, tr: &Transc
     }
 }
 
+/// OutputFactory::add_colocated_variant_info
+fn add_colocated_variant_info(h: &mut Hash, existing: &[std::sync::Arc<crate::colocated::Existing>], oc: &OutCfg, this_allele: &str) {
+    if existing.is_empty() {
+        return;
+    }
+    let rank = |n: &str| match n.get(..2).map(|p| p.to_lowercase()).as_deref() {
+        Some("rs") => 1,
+        Some("cm") | Some("ci") | Some("cd") => 2,
+        Some("co") => 3,
+        _ => 100,
+    };
+    let mut sorted: Vec<&crate::colocated::Existing> = existing.iter().map(|e| e.as_ref()).collect();
+    // Perl's sort is a stable merge sort
+    sorted.sort_by(|a, b| {
+        (a.num("somatic") as i64)
+            .cmp(&(b.num("somatic") as i64))
+            .then(rank(a.variation_name()).cmp(&rank(b.variation_name())))
+    });
+    let mut ev: Vec<String> = Vec::new();
+    let mut syn: Vec<String> = Vec::new();
+    let mut tmp: Vec<(&str, Vec<String>)> = vec![("CLIN_SIG", vec![]), ("PUBMED", vec![]), ("SOMATIC", vec![]), ("PHENO", vec![])];
+    let mut clin_sig_allele_exists = false;
+    let mut clin_sigs: Vec<String> = Vec::new();
+    for ex in sorted {
+        if let Some(m) = &ex.matched {
+            if !m.iter().any(|x| x.a_allele == this_allele) {
+                continue;
+            }
+        }
+        if !ex.variation_name().is_empty() && ex.variation_name() != "0" {
+            ev.push(ex.variation_name().to_string());
+        }
+        if oc.var_synonyms {
+            if let Some(v) = ex.get("var_synonyms").filter(|v| perl_true(v)) {
+                syn.push(v.to_string());
+            }
+        }
+        if oc.clinvar_somatic_classification {
+            if let Some(v) = ex.get("clinical_impact") {
+                h.insert("CLINVAR_SOMATIC_CLASSIFICATION".into(), V::S(v.to_string()));
+            }
+        }
+        if oc.clin_sig_allele {
+            if let Some(csa) = ex.get("clin_sig_allele") {
+                let mut cs: Vec<(String, String)> = Vec::new();
+                for c in csa.split(';') {
+                    let mut p = c.split(':');
+                    let k = p.next().unwrap_or("").to_string();
+                    let v = p.next().unwrap_or("").to_string();
+                    match cs.iter_mut().find(|(x, _)| *x == k) {
+                        Some((_, e)) => {
+                            if !e.is_empty() {
+                                e.push(',');
+                            }
+                            e.push_str(&v);
+                        }
+                        None => cs.push((k, v)),
+                    }
+                }
+                if let Some((_, v)) = cs.iter().find(|(k, _)| k == this_allele) {
+                    if !clin_sigs.contains(v) {
+                        clin_sigs.push(v.clone());
+                    }
+                }
+                clin_sig_allele_exists = true;
+            }
+        }
+        if let Some(c) = ex.get("clin_sig").filter(|v| perl_true(v)) {
+            if !clin_sig_allele_exists {
+                tmp[0].1.extend(c.split(',').map(String::from));
+            }
+        }
+        if oc.pubmed {
+            if let Some(p) = ex.get("pubmed").filter(|v| perl_true(v)) {
+                tmp[1].1.extend(p.split(',').map(String::from));
+            }
+        }
+        tmp[2].1.push(if ex.truthy("somatic") { "1" } else { "0" }.into());
+        tmp[3].1.push(if ex.truthy("phenotype_or_disease") { "1" } else { "0" }.into());
+    }
+    if !ev.is_empty() {
+        h.insert("Existing_variation".into(), V::L(ev));
+    }
+    if !syn.is_empty() {
+        h.insert("VAR_SYNONYMS".into(), V::S(syn.join("--")));
+    }
+    for (k, v) in tmp {
+        if v.iter().any(|x| perl_true(x)) {
+            h.insert(k.into(), V::L(v));
+        }
+    }
+    if !clin_sigs.is_empty() && oc.clin_sig_allele {
+        // keys(%clin_sigs): Perl hash order; one key is the common case
+        h.insert("CLIN_SIG".into(), V::S(clin_sigs.join(";")));
+    }
+}
+
+/// OutputFactory::add_colocated_frequency_data
+fn add_colocated_frequency_data(h: &mut Hash, ex: &crate::colocated::Existing, oc: &OutCfg, this_allele: &str, unshifted: Option<&str>) {
+    if oc.freq_groups.is_empty() && !oc.max_af {
+        return;
+    }
+    let groups: Vec<&str> = if oc.max_af {
+        crate::colocated::FREQUENCY_KEYS.iter().map(|(g, _)| *g).collect()
+    } else {
+        oc.freq_groups.iter().map(|s| s.as_str()).collect()
+    };
+    let this_allele = if this_allele.is_empty() { "-" } else { this_allele };
+    let unshifted = unshifted.unwrap_or("");
+    let matched = ex.matched.as_ref().and_then(|m| m.iter().find(|x| x.a_allele == this_allele || x.a_allele == unshifted));
+    if matched.is_none() && !groups.contains(&"af") {
+        return;
+    }
+    let ex_alleles: Vec<&str> = ex.allele_string().split('/').collect();
+    let mut gs = groups.clone();
+    gs.sort();
+    let mut max_af = 0.0f64;
+    let mut max_af_str = String::new();
+    let mut max_pops: Vec<String> = Vec::new();
+    for g in gs {
+        let Some((_, keys)) = crate::colocated::FREQUENCY_KEYS.iter().find(|(x, _)| *x == g) else { continue };
+        for key in keys.iter().filter(|k| ex.get(k).is_some_and(perl_true)) {
+            let mut freq: Vec<(String, String)> = Vec::new();
+            let mut total = 0.0;
+            let mut remaining: Vec<&str> = ex_alleles.clone();
+            for pair in ex.get(key).unwrap().split(',') {
+                let mut p = pair.split(':');
+                let a = p.next().unwrap_or("").to_string();
+                let mut f = p.next().unwrap_or("").to_string();
+                if *key == "AF" {
+                    f = format!("{:.4}", crate::config::perl_num(&f).unwrap_or(0.0));
+                }
+                total += crate::config::perl_num(&f).unwrap_or(0.0);
+                remaining.retain(|x| *x != a);
+                match freq.iter_mut().find(|(x, _)| *x == a) {
+                    Some((_, v)) => *v = f,
+                    None => freq.push((a, f)),
+                }
+            }
+            let mut interpolated = false;
+            if ex_alleles.len() == 2 && remaining.len() == 1 && *key == "AF" {
+                let r = remaining[0].to_string();
+                let v = crate::perl::fmt_num(1.0 - total);
+                match freq.iter_mut().find(|(x, _)| *x == r) {
+                    Some((_, x)) => *x = v,
+                    None => freq.push((r, v)),
+                }
+                interpolated = true;
+            }
+            let get = |a: &str| freq.iter().find(|(x, _)| x == a).map(|(_, v)| v.clone());
+            let f = match matched.and_then(|m| get(&m.b_allele)) {
+                Some(f) => Some(f),
+                None if interpolated => get(this_allele).filter(|v| perl_true(v)),
+                None => None,
+            };
+            let Some(f) = f else { continue };
+            if oc.freq_groups.iter().any(|x| x == g) {
+                let out_key = if *key == "AF" { "AF".to_string() } else { format!("{key}_AF") };
+                match h.get_mut(&out_key) {
+                    Some(V::L(l)) => {
+                        if !l.contains(&f) {
+                            l.push(f.clone());
+                        }
+                    }
+                    _ => {
+                        h.insert(out_key, V::L(vec![f.clone()]));
+                    }
+                }
+            }
+            if oc.max_af && !matches!(*key, "AF" | "ExAC" | "ExAC_Adj" | "gnomADe" | "gnomADg") {
+                let fv = crate::config::perl_num(&f).unwrap_or(0.0);
+                if fv > max_af {
+                    max_af = fv;
+                    max_af_str = f.clone();
+                    max_pops = vec![key.to_string()];
+                } else if fv == max_af && !max_pops.iter().any(|x| x == key) {
+                    max_pops.push(key.to_string());
+                }
+            }
+        }
+    }
+    if oc.max_af && !max_pops.is_empty() {
+        let cur = match h.get("MAX_AF") {
+            Some(V::S(s)) => crate::config::perl_num(s).unwrap_or(0.0),
+            _ => 0.0,
+        };
+        if !h.contains_key("MAX_AF") {
+            h.insert("MAX_AF".into(), V::s("0"));
+        }
+        if max_af > cur {
+            h.insert("MAX_AF".into(), V::S(max_af_str));
+            h.insert("MAX_AF_POPS".into(), V::L(vec![]));
+        }
+        if max_af >= cur {
+            if let Some(V::L(l)) = h.get_mut("MAX_AF_POPS") {
+                l.extend(max_pops);
+            } else {
+                h.insert("MAX_AF_POPS".into(), V::L(max_pops));
+            }
+        }
+    }
+}
+
 /// OutputFactory::add_sift_polyphen
 fn add_sift_polyphen(h: &mut Hash, a: &Ann, oc: &OutCfg, tr: &Transcript) {
-    let Some(c) = tr.cache.as_deref() else { return };
+    for (tool, v, _) in sift_polyphen(a, oc, tr) {
+        h.insert(tool.into(), V::S(v));
+    }
+}
+
+/// (tool, output value, prediction as run statistics log it) for each
+/// enabled tool with a prediction.
+fn sift_polyphen(a: &Ann, oc: &OutCfg, tr: &Transcript) -> Vec<(&'static str, String, String)> {
+    let mut out = Vec::new();
+    let Some(c) = tr.cache.as_deref() else { return out };
+    if !(a.r.coding && a.r.cds_position.is_some()) {
+        return out;
+    }
     let pa = format!("polyphen_{}", oc.polyphen_analysis);
     for (tool, opt, analysis) in [("SIFT", &oc.sift, "sift"), ("PolyPhen", &oc.polyphen, pa.as_str())] {
         let Some(opt) = opt else { continue };
@@ -1293,16 +1528,26 @@ fn add_sift_polyphen(h: &mut Hash, a: &Ann, oc: &OutCfg, tr: &Transcript) {
         let alt = b[2] as char;
         let Some(m) = c.predictions.get(analysis) else { continue };
         let Some(pos) = a.r.translation_start else { continue };
-        let Some((pred, score)) = m.get(pos, alt) else { continue };
+        let Some((mut pred, score)) = m.get(pos, alt) else { continue };
         let mut v = String::new();
         if want_pred {
-            v = pred.split_whitespace().collect::<Vec<_>>().join("_").replace("_-_", "_");
+            pred = pred.split_whitespace().collect::<Vec<_>>().join("_").replace("_-_", "_");
+            v = pred.clone();
         }
         if want_score {
             let sc = crate::perl::fmt_num(score);
             v = if want_pred { format!("{v}({sc})") } else { sc };
         }
-        h.insert(tool.into(), V::S(v));
+        out.push((tool, v, pred));
+    }
+    out
+}
+
+/// Predictions logged by add_sift_polyphen for the run statistics.
+pub fn sift_polyphen_log(a: &Ann, oc: &OutCfg, ctx: Option<&ChromCtx>) -> Vec<(&'static str, String)> {
+    match ctx.and_then(|c| c.at(a)) {
+        Some((ctx, ti)) => sift_polyphen(a, oc, &ctx.index.transcripts[ti]).into_iter().map(|(t, _, p)| (t, p)).collect(),
+        None => vec![],
     }
 }
 
@@ -1474,6 +1719,9 @@ pub fn vf_output_hashes(
         let h = vfoa_hash(vfh.clone(), a, pick, vf, oc, ctx, &mut extra);
         if let Some(st) = stats.as_mut() {
             st.log_vfoa(a, &h, ctx);
+            for (tool, pred) in sift_polyphen_log(a, oc, ctx) {
+                st.log_sift_polyphen(tool, &pred);
+            }
         }
         out.push(h);
     }
@@ -1687,6 +1935,66 @@ fn json_vfoa(h: Hash) -> (String, Vec<String>, BTreeMap<String, J>) {
     (ftype, cons, m)
 }
 
+/// JSON::add_colocated_variant_info_JSON
+fn json_colocated(e: &crate::colocated::Existing, alts: &[String], oc: &OutCfg) -> J {
+    let mut ex: Vec<(String, Option<String>)> = e.cols.iter().filter(|(k, _)| k != "failed").cloned().collect();
+    let mut freqs: BTreeMap<String, J> = BTreeMap::new();
+    for a in alts {
+        let mut fh: Hash = Hash::default();
+        fh.insert("Allele".into(), V::S(a.clone()));
+        add_colocated_frequency_data(&mut fh, e, oc, a, None);
+        let mut am: BTreeMap<String, J> = BTreeMap::new();
+        if let Some(V::L(l)) = fh.get("AF") {
+            if let Some(f) = l.first() {
+                am.insert("af".into(), J::S(f.clone()));
+            }
+        }
+        for pop in crate::colocated::FREQ_FIELDS {
+            if let Some(V::L(l)) = fh.get(&format!("{pop}_AF")) {
+                if let Some(f) = l.first() {
+                    am.insert(pop.to_lowercase(), J::S(f.clone()));
+                }
+                ex.retain(|(k, _)| k != pop);
+            }
+        }
+        if !am.is_empty() {
+            freqs.insert(a.clone(), J::O(am));
+        }
+    }
+    let mut o: BTreeMap<String, J> = BTreeMap::new();
+    for (k, v) in ex {
+        let Some(v) = v else { continue };
+        if v.is_empty() || (!k.contains("af") && v == "0") || crate::colocated::FREQ_FIELDS.contains(&k.as_str()) {
+            continue;
+        }
+        o.insert(k, J::S(v));
+    }
+    if !freqs.is_empty() {
+        o.insert("frequencies".into(), J::O(freqs));
+    }
+    for (from, to) in JSON_RENAME {
+        if let Some(v) = o.remove(*from) {
+            o.insert(to.to_string(), v);
+        }
+    }
+    for f in ["clin_sig", "pubmed", "var_synonyms"] {
+        let Some(J::S(v)) = o.get(f).cloned() else { continue };
+        if f == "var_synonyms" {
+            let mut sm: BTreeMap<String, J> = BTreeMap::new();
+            for src in v.split("--") {
+                let mut it = src.split("::");
+                let name = it.next().unwrap_or("").to_string();
+                let syns = it.next().unwrap_or("").split(',').filter(|x| !x.is_empty()).map(|x| J::S(x.to_string())).collect();
+                sm.insert(name, J::A(syns));
+            }
+            o.insert(f.into(), J::O(sm));
+        } else {
+            o.insert(f.into(), J::A(v.split(',').filter(|x| !x.is_empty()).map(|x| J::S(x.to_string())).collect()));
+        }
+    }
+    J::O(o)
+}
+
 fn split_pred_score(s: &str) -> (Option<String>, Option<String>) {
     // m/([a-z\_]+)?\(?([\d\.]+)?\)?/i
     let b = s.as_bytes();
@@ -1751,6 +2059,19 @@ pub fn json_record(vf: &Vf, hashes: Vec<Hash>, vfh: &Hash, oc: &OutCfg) -> J {
             } else {
                 m.insert(from.to_string(), v);
             }
+        }
+    }
+    if let Some(ex) = &vf.existing {
+        let alts: Vec<String> = match m.get("allele_string") {
+            Some(J::S(a)) => a.split('/').skip(1).map(String::from).collect(),
+            _ => vec![],
+        };
+        let mut list = Vec::new();
+        for e in ex {
+            list.push(json_colocated(e, &alts, oc));
+        }
+        if !list.is_empty() {
+            m.insert("colocated_variants".into(), J::A(list));
         }
     }
     let ms = all_cons

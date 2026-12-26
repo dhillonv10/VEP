@@ -118,8 +118,23 @@ def warnings(path):
         return Counter(l.rstrip("\n") for l in f if "Parent entries" not in l)
 
 
+# text stats sections whose order VEP sorts with ties broken by Perl hash order
+TIE_SECTIONS = ("[Variants by chromosome]", "[SIFT summary]", "[PolyPhen summary]")
+
+
 def stats_norm(lines):
     out = []
+    sec, buf = None, []
+    lines = list(lines) + ["[end]"]
+    fixed = []
+    for l in lines:
+        if l.startswith("[") and l.endswith("]"):
+            fixed.extend(sorted(buf) if sec in TIE_SECTIONS else buf)
+            buf, sec = [], l
+            fixed.append(l)
+        else:
+            buf.append(l)
+    lines = fixed[:-1]
     for l in lines:
         if re.match(r"^(Start time|End time|Run time|Command line options|VEP version|vep-rs version|Input file|Output file)\t", l):
             continue

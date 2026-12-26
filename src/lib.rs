@@ -2,6 +2,7 @@
 
 pub mod annotation;
 pub mod cache;
+pub mod colocated;
 pub mod config;
 pub mod constants;
 pub mod effects;
@@ -16,6 +17,7 @@ pub mod runner;
 pub mod seq;
 pub mod stats;
 pub mod storable;
+pub mod tabix;
 pub mod transcript;
 pub mod variant;
 pub mod vcf;

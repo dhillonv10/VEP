@@ -75,6 +75,8 @@ pub struct Vf {
     /// --minimal merged piece: the variant class of the record's first
     /// piece, which the restored record keeps.
     pub split_class: Option<String>,
+    /// Co-located known variants (`--check_existing`), None when not looked up.
+    pub existing: Option<Vec<std::sync::Arc<crate::colocated::Existing>>>,
     pub base_allele_number: usize,
     /// Input sequence number of the original record (for rejoining).
     pub record_id: usize,

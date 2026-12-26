@@ -77,6 +77,11 @@ impl Stats {
 
     pub fn log_vf(&mut self, _vf: &Vf, _h: &Hash) {}
 
+    pub fn log_sift_polyphen(&mut self, tool: &str, pred: &str) {
+        let m = if tool == "SIFT" { &mut self.sift } else { &mut self.polyphen };
+        *m.entry(pred.to_string()).or_default() += 1;
+    }
+
     /// log_VariationFeatureOverlapAllele
     pub fn log_vfoa(&mut self, a: &Ann, h: &Hash, ctx: Option<&ChromCtx>) {
         if let Some(V::L(c)) = h.get("Consequence") {
