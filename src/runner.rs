@@ -132,6 +132,18 @@ fn collapse(s: &str) -> String {
     o
 }
 
+/// Perl's scalar(localtime) as Bio::EnsEMBL::Utils::Exception prints it:
+/// "Sat Dec 26 06:51:32 2026" (UTC here).
+pub fn localtime_string() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let t = get_time();
+    let (y, m, d) = (&t[0..4], t[5..7].parse::<usize>().unwrap_or(1), t[8..10].parse::<u32>().unwrap_or(1));
+    const MON: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const DAY: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    let wd = DAY[(secs.div_euclid(86400).rem_euclid(7)) as usize];
+    format!("{wd} {} {:>2} {} {y}", MON[m - 1], d, &t[11..19])
+}
+
 /// Utils::get_time: "YYYY-MM-DD HH:MM:SS" (UTC).
 pub fn get_time() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);

@@ -1819,7 +1819,7 @@ pub fn vf_output_hashes(
         } else {
             let p = crate::plugins::Pctx { vf, a, tr: ctx.and_then(|c| c.at(a)), oc };
             let feature = if a.tr.is_some() { "Transcript" } else { "Intergenic" };
-            match oc.plugins.run(&p, h, feature) {
+            match oc.plugins.run(&p, h, feature, warn) {
                 Some(h) => h,
                 None => continue,
             }

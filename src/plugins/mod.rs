@@ -9,7 +9,9 @@ use crate::of::{Ann, ChromCtx, Hash, OutCfg, V};
 use crate::transcript::Transcript;
 use crate::variant::Vf;
 
+mod scores;
 mod simple;
+pub mod tabixdata;
 
 /// Everything a plugin may look at for one VariationFeatureOverlapAllele.
 pub struct Pctx<'a> {
@@ -41,6 +43,8 @@ impl<'a> Pctx<'a> {
 pub enum Out {
     Fields(Vec<(String, V)>),
     Skip,
+    /// The plugin died (a Bio::EnsEMBL throw): VEP warns and goes on.
+    Error(String),
 }
 
 impl Out {
@@ -108,7 +112,9 @@ pub fn params_to_hash(params: &[String]) -> Result<std::collections::HashMap<Str
 type Ctor = fn(&Config, Vec<String>) -> Result<Box<dyn Plugin>, String>;
 
 fn registry() -> Vec<(&'static str, Ctor)> {
-    simple::registry()
+    let mut r = simple::registry();
+    r.extend(scores::registry());
+    r
 }
 
 impl PluginSet {
@@ -163,7 +169,7 @@ impl PluginSet {
     }
 
     /// OutputFactory::run_plugins: None when a plugin filtered the line.
-    pub fn run(&self, p: &Pctx, mut line: Hash, feature: &str) -> Option<Hash> {
+    pub fn run(&self, p: &Pctx, mut line: Hash, feature: &str, warn: &mut Vec<String>) -> Option<Hash> {
         let vtype = if p.vf.is_sv() { "StructuralVariationFeature" } else { "VariationFeature" };
         for pl in &self.plugins {
             if !check_variant_type(&pl.variant_feature_types(), vtype) || !check_feature_type(&pl.feature_types(), feature) {
@@ -176,6 +182,13 @@ impl PluginSet {
                     }
                 }
                 Out::Skip => return None,
+                Out::Error(msg) => warn.push(format!(
+                    "Plugin '{}' went wrong: \n-------------------- EXCEPTION --------------------\nMSG: {msg}\nSTACK {}::run\nDate (localtime)    = {}\nEnsembl API version = {}\n---------------------------------------------------\n",
+                    pl.name(),
+                    pl.name(),
+                    crate::runner::localtime_string(),
+                    crate::of::API_VERSION
+                )),
             }
         }
         Some(line)

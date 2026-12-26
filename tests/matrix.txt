@@ -97,3 +97,7 @@ pl_ccds            | mixed21.vcf | --no_stats --plugin CCDSFilter
 pl_sv              | sv21.vcf | --no_stats --plugin TSSDistance --plugin RankFilter,intron_variant
 pl_missing         | mixed21.vcf | --no_stats --plugin NoSuchPlugin --plugin Blosum62
 cy_plugins         | yeast/yeast_syn.vcf | --no_stats --plugin Blosum62 --plugin NMD --plugin CCDSFilter | yeast
+pl_cadd            | mixed21.vcf | --no_stats --plugin CADD,plugins/cadd.tsv.gz
+pl_cadd_vcf        | mixed21.vcf | --no_stats --vcf --plugin CADD,snv=plugins/cadd.tsv.gz
+pl_cadd_sv         | sv21.vcf | --no_stats --plugin CADD,plugins/cadd_sv.tsv.gz
+pl_cadd_sv_snv     | sv21.vcf | --no_stats --plugin CADD,snv=plugins/cadd.tsv.gz,sv=plugins/cadd_sv.tsv.gz

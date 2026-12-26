@@ -116,7 +116,15 @@ def warnings(path):
         return Counter()
     with open(path) as f:
         # Perl's @INC list in plugin load failures is install-specific
-        return Counter(re.sub(r" \(@INC contains: .*", "", l.rstrip("\n")) for l in f if "Parent entries" not in l)
+        c = Counter(re.sub(r" \(@INC contains: .*", "", l.rstrip("\n")) for l in f if "Parent entries" not in l)
+    # Bio::EnsEMBL exception blocks: stack traces and dates are
+    # install-specific, and VEP repeats a block once per distinct date
+    for k in list(c):
+        if re.match(r"^(STACK |Date \(localtime\)|Ensembl API version|-{20,}$)", k):
+            del c[k]
+        elif re.match(r"^(WARNING: Plugin '.*' went wrong|-+ EXCEPTION -+$|MSG: )", k):
+            c[k] = 1
+    return c
 
 
 # text stats sections whose order VEP sorts with ties broken by Perl hash order
