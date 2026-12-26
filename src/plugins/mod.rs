@@ -9,9 +9,11 @@ use crate::of::{Ann, ChromCtx, Hash, OutCfg, V};
 use crate::transcript::Transcript;
 use crate::variant::Vf;
 
+mod dbnsfp;
 mod genes;
 mod scores;
 mod simple;
+mod splice;
 pub mod tabixdata;
 
 /// Everything a plugin may look at for one VariationFeatureOverlapAllele.
@@ -178,6 +180,8 @@ fn registry() -> Vec<(&'static str, Ctor)> {
     let mut r = simple::registry();
     r.extend(scores::registry());
     r.extend(genes::registry());
+    r.extend(splice::registry());
+    r.extend(dbnsfp::registry());
     r
 }
 

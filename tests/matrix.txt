@@ -153,3 +153,14 @@ h_check_freq_e    | clinvar21.vcf | --no_stats --check_frequency --freq_pop gnom
 h_check_freq_1kg  | clinvar21.vcf | --no_stats --check_frequency --freq_pop 1KG_EUR --freq_freq 0.05 --freq_gt_lt lt --freq_filter include | h21
 h_cell_bad        | mixed21.vcf | --no_stats --regulatory --cell_type Nope | h21
 h_reg_json        | mixed21.vcf | --no_stats --regulatory --json --cell_type 'K562_(f,_53_y)' | h21
+pl_spliceai        | mixed21.vcf | --no_stats --plugin SpliceAI,snv=plugins/spliceai_snv.vcf.gz,indel=plugins/spliceai_indel.vcf.gz
+pl_spliceai_cut    | mixed21.vcf | --no_stats --plugin SpliceAI,snv=plugins/spliceai_snv.vcf.gz,indel=plugins/spliceai_indel.vcf.gz,cutoff=0.5,split_output=1
+pl_spliceai_vcf    | mixed21.vcf | --no_stats --vcf --plugin SpliceAI,snv=plugins/spliceai_snv.vcf.gz,indel=plugins/spliceai_indel.vcf.gz,cutoff=0.3
+pl_spliceai_json   | mixed21.vcf | --no_stats --json --plugin SpliceAI,snv=plugins/spliceai_snv.vcf.gz,indel=plugins/spliceai_indel.vcf.gz,cutoff=0.3
+pl_spliceai_tab    | mixed21.vcf | --no_stats --tab --plugin SpliceAI,snv=plugins/spliceai_snv.vcf.gz,indel=plugins/spliceai_indel.vcf.gz,split_output=1
+pl_dbnsfp          | mixed21.vcf | --no_stats --plugin dbNSFP,plugins/dbNSFP4.9c_test.txt.gz,SIFT_score,SIFT_pred,LRT_score,Interpro_domain,MutationTaster_score,GERP++_RS,bogus_col
+pl_dbnsfp_trm      | mixed21.vcf | --no_stats --plugin dbNSFP,plugins/dbNSFP4.9c_test.txt.gz,transcript_match=1,SIFT_score,SIFT_pred,MutationTaster_score,genename
+pl_dbnsfp_all      | mixed21.vcf | --no_stats --plugin dbNSFP,plugins/dbNSFP4.9c_test.txt.gz,consequence=ALL,pep_match=0,ALL
+pl_dbnsfp_repl     | mixed21.vcf | --no_stats --plugin 'dbNSFP,plugins/dbNSFP4.9c_test.txt.gz,plugins/dbnsfp_repl.txt,consequence=missense_variant&stop_gained,Interpro_domain,SIFT_pred'
+pl_dbnsfp_json     | mixed21.vcf | --no_stats --json --plugin dbNSFP,plugins/dbNSFP4.9c_test.txt.gz,transcript_match=1,SIFT_score,Interpro_domain
+pl_dbnsfp_noext    | mixed21.vcf | --no_stats --plugin dbNSFP,plugins/dbnsfp_nover.txt.gz,SIFT_score

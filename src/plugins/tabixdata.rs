@@ -82,6 +82,16 @@ impl TabixFile {
         mapped
     }
 
+    /// `tabix FILE chr:s-e` as the command line reads it: no chromosome
+    /// name mapping.
+    pub fn query_exact(&self, chr: &str, s: i64, e: i64) -> Vec<String> {
+        if !self.valid.iter().any(|v| v == chr) {
+            return vec![];
+        }
+        let mut t = self.tbx.lock().unwrap();
+        t.query(chr, s.max(1), e).unwrap_or_default().into_iter().map(|l| l.trim_end_matches('\r').to_string()).collect()
+    }
+
     /// Lines of chr:s-e (a tabix region: 1-based inclusive; s < 1 reads as 1).
     pub fn query(&self, chr: &str, s: i64, e: i64) -> Vec<String> {
         let c = self.source_chr(chr);

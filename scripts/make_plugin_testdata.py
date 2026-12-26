@@ -351,4 +351,73 @@ with open(p, "w") as fh:
         fh.write("\t".join(v) + "\n")
 bgzip_tabix(p, "-s", "24", "-b", "25", "-e", "26")
 
+# SpliceAI: VCF, one line per (variant, gene); SNV and indel files
+gene_iv = sorted((st, en, n) for n, st, en in genes.values() if n)
+def genes_at(pos):
+    return [n for st, en, n in gene_iv if st <= pos <= en]
+for kind in ("snv", "indel"):
+    p = os.path.join(out, "spliceai_%s.vcf" % kind)
+    rows = []
+    for pos, r, a in sites:
+        if (len(r) == 1 and len(a) == 1) != (kind == "snv") or rnd.random() < 0.15:
+            continue
+        here = genes_at(pos)
+        if rnd.random() < 0.2:
+            here = here + [rnd.choice(names)]
+        for n in here:
+            ds = ["%.2f" % rnd.choice([0, 0, rnd.random()]) for _ in range(4)]
+            dp = ["%d" % rnd.randint(-50, 50) for _ in range(4)]
+            rows.append((pos, r, a, "SpliceAI=%s|%s|%s|%s" % (a, n, "|".join(ds), "|".join(dp))))
+    with open(p, "w") as fh:
+        fh.write("##fileformat=VCFv4.0\n##INFO=<ID=SpliceAI,Number=.,Type=String,Description=\"SpliceAIv1.3 variant annotation. These include delta scores (DS) and delta positions (DP) for acceptor gain (AG), acceptor loss (AL), donor gain (DG), and donor loss (DL). Format: ALLELE|SYMBOL|DS_AG|DS_AL|DS_DG|DS_DL|DP_AG|DP_AL|DP_DG|DP_DL\">\n")
+        fh.write("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
+        for pos, r, a, info in sorted(rows, key=lambda x: x[0]):
+            fh.write("21\t%d\t.\t%s\t%s\t.\t.\t%s\n" % (pos, r, a, info))
+    bgzip_tabix(p, "-p", "vcf")
+
+# dbNSFP (4.x layout subset), with a readme and a replacement logic file
+nsfp_cols = ["chr", "pos(1-based)", "ref", "alt", "aaref", "aaalt", "rs_dbSNP", "hg19_chr", "hg19_pos(1-based)",
+             "genename", "Ensembl_geneid", "Ensembl_transcriptid", "SIFT_score", "SIFT_pred", "LRT_score",
+             "MutationTaster_score", "Interpro_domain", "GERP++_RS"]
+by_site = {}
+for pos, alt, tr, ra, aa, pp, csq in miss:
+    by_site.setdefault((pos, alt), []).append((tr, ra, aa))
+p = os.path.join(out, "dbNSFP4.9c_test.txt")
+with open(p, "w") as fh:
+    fh.write("#" + "\t".join(nsfp_cols) + "\n")
+    fh.write("1\t1010000\tA\tG\tK\tE\t.\t1\t945000\tX\tENSG1;ENSG1\tENST1;ENST2\t0.1;0.2\tD;T\t0.3\t0.9;0.8\tdom\t3.1\n")
+    for (pos, alt), lst in sorted(by_site.items()):
+        if rnd.random() < 0.1:
+            continue
+        trs = [t for t, _, _ in lst]
+        if rnd.random() < 0.3:
+            trs.append("ENST%011d" % rnd.randint(1, 10 ** 9))
+        ra, aa = lst[0][1], lst[0][2]
+        if rnd.random() < 0.1:
+            aa = "W" if aa != "W" else "C"
+        ra, aa = ra.replace("*", "X"), aa.replace("*", "X")
+        def per_tr(fmt):
+            v = [fmt() for _ in trs]
+            if rnd.random() < 0.1:
+                v = v[:-1]  # count mismatch
+            return ";".join(v)
+        row = ["21", str(pos), ref_at(pos), alt, ra, aa, "rs%d" % rnd.randint(1, 10 ** 8), "21", str(pos - 1000),
+               "G", ";".join("ENSG1" for _ in trs), ";".join(trs),
+               per_tr(lambda: "%.3f" % rnd.random()), per_tr(lambda: rnd.choice(["D", "T", "."])),
+               "." if rnd.random() < 0.2 else "%.3f" % rnd.random(),
+               per_tr(lambda: "%.2f" % rnd.random()), rnd.choice([".", "Dom A|Dom B", "Kinase;like"]), "%.2f" % rnd.uniform(-5, 6)]
+        if rnd.random() < 0.05:
+            row = row[:-1] + [""]  # trailing empty field
+        fh.write("\t".join(row) + "\n")
+bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "2")
+with open(os.path.join(out, "dbNSFP4.9c_readme.txt"), "w") as fh:
+    fh.write("dbNSFP v4.9c\n\nColumns:\n")
+    for i, c in enumerate(nsfp_cols):
+        fh.write("%d\t%s: description of   %s\r\n" % (i + 1, c, c))
+        if i % 3 == 0:
+            fh.write("\t\tcontinued   text for %s\n" % c)
+    fh.write("\nend\n")
+with open(os.path.join(out, "dbnsfp_repl.txt"), "w") as fh:
+    fh.write("colname from to\ndefault ; ,\ndefault | &\nInterpro_domain ; :\n")
+
 print("plugin test data in", out)
