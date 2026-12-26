@@ -204,7 +204,7 @@ impl<'a> Tva<'a> {
         match csq {
             TranscriptAblation => self.pre.complete_overlap && c.deletion,
             TranscriptAmplification => self.pre.complete_overlap && c.copy_number_gain,
-            MatureMirna => false,
+            MatureMirna => self.within_mature_mirna(),
             Frameshift => self.sv_frameshift(),
             StopLost => self.sv_stop_lost(),
             StartLost => self.sv_start_lost(),
@@ -277,6 +277,8 @@ pub fn annotate_sv(
     let mut base = TvaOut { within_cds: t.within_cds(), ..Default::default() };
     if pre.coding {
         base.translation_start = t.c.tl_s;
+        base.translation_end = t.c.tl_e;
+        base.coding = true;
     }
     if opts.numbers {
         if pre.exon {
@@ -286,6 +288,8 @@ pub fn annotate_sv(
             base.intron = t.numbers(false);
         }
     }
+    base.cdna_start = t.c.cdna_s;
+    base.cdna_end = t.c.cdna_e;
     if pre.within_feature && pre.exon {
         base.cdna_position = Some(format_coords(t.c.cdna_s, t.c.cdna_e));
         if pre.coding {

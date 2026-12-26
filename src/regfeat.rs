@@ -21,6 +21,10 @@ pub struct RegFeature {
     pub feature_type: Option<String>,
     /// cell type -> activity, in key order
     pub cell_types: Vec<(String, String)>,
+    /// position in the loaded feature list (cache region and file order)
+    pub ord: usize,
+    /// (cache region, index in its file) of every file holding the feature
+    pub occ: Vec<(i64, usize)>,
 }
 
 impl RegFeature {
@@ -53,6 +57,9 @@ pub struct RegIndex {
 
 impl RegIndex {
     pub fn new(mut feats: Vec<RegFeature>) -> RegIndex {
+        for (i, f) in feats.iter_mut().enumerate() {
+            f.ord = i;
+        }
         feats.sort_by(|a, b| a.start.cmp(&b.start).then(a.end.cmp(&b.end)));
         let max_len = feats.iter().map(|f| f.end - f.start + 1).max().unwrap_or(0);
         RegIndex { feats, max_len }
@@ -128,6 +135,8 @@ pub fn load_reg_file(p: &Path) -> Result<Vec<RegFeature>, String> {
                     kind: opt_str(&st, f, "_vep_feature_type").unwrap_or_else(|| ty.clone()),
                     feature_type,
                     cell_types,
+                    ord: 0,
+                    occ: vec![],
                 });
             }
         }
@@ -135,10 +144,32 @@ pub fn load_reg_file(p: &Path) -> Result<Vec<RegFeature>, String> {
     Ok(out)
 }
 
-/// merge_features: unique by type and dbID, first seen wins.
+/// merge_features: unique by type and dbID, first seen wins (keeping where
+/// the others were found).
 pub fn merge(feats: impl IntoIterator<Item = RegFeature>) -> Vec<RegFeature> {
-    let mut seen = std::collections::HashSet::new();
-    feats.into_iter().filter(|f| seen.insert((f.kind.clone(), f.db_id))).collect()
+    let mut seen: std::collections::HashMap<(String, i64), usize> = std::collections::HashMap::new();
+    let mut out: Vec<RegFeature> = Vec::new();
+    for f in feats {
+        match seen.get(&(f.kind.clone(), f.db_id)) {
+            Some(&i) => {
+                let occ = f.occ;
+                out[i].occ.extend(occ);
+            }
+            None => {
+                seen.insert((f.kind.clone(), f.db_id), out.len());
+                out.push(f);
+            }
+        }
+    }
+    out
+}
+
+/// The order AnnotationSource::get_all_features_by_InputBuffer returns a
+/// feature in: regions still in memory first, then those read from disk,
+/// each in the buffer's region order, then file order.
+pub fn buffer_order(f: &RegFeature, rank: Option<&std::collections::HashMap<i64, usize>>) -> (usize, usize) {
+    let Some(rank) = rank else { return (0, f.ord) };
+    f.occ.iter().map(|&(r, i)| (rank.get(&r).copied().unwrap_or(usize::MAX), i)).min().unwrap_or((usize::MAX, f.ord))
 }
 
 /// Consequences of a sequence variant allele on a regulatory feature:
@@ -175,4 +206,29 @@ fn is_gain(r: &str, a: &str) -> bool {
         return false;
     }
     a.len() % r.len() == 0 && a == r.repeat(a.len() / r.len())
+}
+
+/// Consequences of a structural variant allele (breakend `a`) on a
+/// regulatory feature: tier 2 ablation / amplification / variant, else
+/// tier 3 feature_truncation (feature_elongation needs within_feature).
+pub fn sv_consequences(vs: i64, ve: i64, c: &crate::effects::SvClass, a: &crate::effects::SvAllele, f: &RegFeature) -> Vec<Csq> {
+    let complete = vs <= f.start && ve >= f.end;
+    let within = ve >= f.start && vs <= f.end;
+    let mut out = Vec::new();
+    if c.del_pred && complete && c.deletion {
+        out.push(Csq::RegulatoryAblation);
+    }
+    if c.ins_pred && complete && c.copy_number_gain {
+        out.push(Csq::RegulatoryAmplification);
+    }
+    if within {
+        out.push(Csq::RegulatoryRegion);
+    }
+    if out.is_empty() && c.bp_pred && c.breakpoint && a.same_chr && a.end >= f.start && a.start <= f.end {
+        out.push(Csq::FeatureTruncation);
+    }
+    if out.is_empty() {
+        out.push(Csq::Intergenic);
+    }
+    out
 }

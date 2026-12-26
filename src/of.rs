@@ -346,6 +346,8 @@ pub struct ChromCtx<'a> {
     pub vis: Option<&'a Vis>,
     /// Regulatory features (--regulatory with a cache).
     pub regs: Option<&'a crate::regfeat::RegIndex>,
+    /// This buffer's regulatory region order (see regfeat::buffer_order).
+    pub reg_rank: Option<&'a HashMap<i64, usize>>,
     /// Other chromosomes named by breakends in the buffer: VEP loads their
     /// transcripts too, and compares them with the buffer's variants by
     /// position alone (InputBuffer::get_overlapping_vfs).
@@ -567,6 +569,42 @@ fn annotate_sv_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
             }
         }
     }
+    // regulation_structural_variations, in feature order
+    if let Some(ri) = ctx.and_then(|c| c.regs) {
+        let mut coords = vec![(vf.start, vf.end)];
+        coords.extend(bnds.iter().filter(|b| b.chr == vf.chr).map(|b| (b.pos, b.pos)));
+        let mut hits = ri.overlapping(&coords);
+        let rank = ctx.and_then(|c| c.reg_rank);
+        hits.sort_by_key(|&fi| crate::regfeat::buffer_order(&ri.feats[fi], rank));
+        for fi in hits {
+            let f = &ri.feats[fi];
+            if f.is_motif() {
+                continue;
+            }
+            let mut items: Vec<(String, usize, SvAllele)> = Vec::new();
+            if bnds.is_empty() {
+                items.push((term.clone(), 1, SvAllele { same_chr: false, start: vf.start, end: vf.end }));
+            } else {
+                let close = |s: i64, e: i64| overlap(s, e, f.start - 5000, f.end + 5000);
+                if close(vf.start, vf.end) {
+                    items.push((own.clone(), 0, SvAllele { same_chr: true, start: vf.start, end: vf.end }));
+                }
+                for (i, b) in bnds.iter().enumerate() {
+                    if b.chr == vf.chr && close(b.pos, b.pos) {
+                        items.push((b.string.clone(), i + 1, SvAllele { same_chr: true, start: b.pos, end: b.pos }));
+                    }
+                }
+            }
+            let anns: Vec<Ann> = items
+                .into_iter()
+                .map(|(allele, num, sva)| {
+                    let r = TvaOut { consequences: crate::regfeat::sv_consequences(vf.start, vf.end, &class, &sva, f), ..Default::default() };
+                    Ann { tr: None, allele, allele_number: num, is_reference: false, r, shift: None, pick: false, vf_coords: None, mate: None, reg: Some(fi) }
+                })
+                .collect();
+            out.regs.push(Vfo { key: f.stable_id.clone(), tr: None, alleles: anns, affects_cds: false });
+        }
+    }
     out.tvs.sort_by(|a, b| a.key.cmp(&b.key));
     if out.tvs.is_empty() {
         // IntergenicStructuralVariation: with breakends no allele is close
@@ -748,6 +786,11 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
     out.tvs.sort_by(|a, b| a.key.cmp(&b.key));
     if out.tvs.is_empty() {
         let mut anns = Vec::new();
+        // the IntergenicVariation is made once the allele string is final
+        let alleles = match &vf.freq_allele_string {
+            Some(a) => raw_alleles(&Vf { allele_string: a.clone(), ..vf.clone() }),
+            None => alleles,
+        };
         for (seq, is_ref, num) in &alleles {
             if *is_ref && !need_ref {
                 continue;
@@ -855,8 +898,33 @@ fn pick_info(idx: usize, a: &Ann, ctx: Option<&ChromCtx>) -> PickInfo {
                 v.insert("tsl", d);
             }
         }
+        // lower APPRIS is best: m/([A-Za-z]).+(\d+)/, alternatives + 10
+        if let Some((_, val)) = tr.cache.as_ref().and_then(|c| c.attribs.iter().find(|(k, _)| k == "appris")) {
+            if let Some(g) = appris_grade(val) {
+                v.insert("appris", g);
+            }
+        }
     }
     PickInfo { idx, vals: v }
+}
+
+fn appris_grade(val: &str) -> Option<i64> {
+    let b = val.as_bytes();
+    let first = b.iter().position(|c| c.is_ascii_alphabetic())?;
+    // greedy .+ leaves the last digit for (\d+), after at least one char
+    let last = b.iter().rposition(|c| c.is_ascii_digit())?;
+    if last < first + 2 {
+        return None;
+    }
+    let mut g = (b[last] - b'0') as i64;
+    if b[first] == b'a' {
+        g += 10;
+    }
+    if g == 0 {
+        None
+    } else {
+        Some(g)
+    }
 }
 
 fn tsl_digits(s: &str) -> Option<i64> {
@@ -1232,6 +1300,9 @@ pub fn vfoa_hash(
         }
         if let Some(ex) = &vf.existing {
             add_colocated_variant_info(&mut h, ex, oc, &allele);
+            if let (false, Some((pop, fr))) = (ex.is_empty(), &vf.freq_check) {
+                h.insert("FREQS".into(), V::L(fr.iter().map(|(a, f)| format!("{pop}:{a}:{f}")).collect()));
+            }
             let unshifted = a.shift.as_ref().map(|_| a.allele.clone());
             for e in ex {
                 add_colocated_frequency_data(&mut h, e, oc, &allele, unshifted.as_deref());
@@ -1809,6 +1880,26 @@ fn sv_vfoa_hash(mut h: Hash, a: &Ann, pick: bool, vf: &Vf, oc: &OutCfg, ctx: Opt
     }
     if pick {
         h.insert("PICK".into(), V::s("1"));
+    }
+    if let Some(f) = a.reg.and_then(|fi| ctx.and_then(|c| c.regs).map(|r| &r.feats[fi])) {
+        h.insert("Feature_type".into(), V::s("RegulatoryFeature"));
+        h.insert("Feature".into(), V::S(f.stable_id.clone()));
+        if !vf.class_so_term().contains("breakpoint") {
+            let os = vf.start.max(f.start);
+            let oe = vf.end.min(f.end);
+            let len = oe - os + 1;
+            let pc = 100.0 * (len as f64 / (f.end - f.start + 1) as f64);
+            if len > 0 {
+                h.insert("OverlapBP".into(), V::S(len.to_string()));
+            }
+            if pc > 0.0 {
+                h.insert("OverlapPC".into(), V::S(format!("{pc:.2}")));
+            }
+        }
+        if !oc.cell_type.is_empty() {
+            h.insert("CELL_TYPE".into(), V::L(f.cell_types_for(&oc.cell_type)));
+        }
+        return h;
     }
     let Some((ctx, ti)) = ctx.and_then(|c| c.at(a)) else {
         return h;

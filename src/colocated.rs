@@ -255,3 +255,174 @@ pub const FREQ_FIELDS: &[&str] = &[
     "gnomADe_REMAINING", "gnomADe_SAS", "gnomADg", "gnomADg_AFR", "gnomADg_AMI", "gnomADg_AMR", "gnomADg_ASJ", "gnomADg_EAS", "gnomADg_FIN",
     "gnomADg_MID", "gnomADg_NFE", "gnomADg_REMAINING", "gnomADg_SAS",
 ];
+
+// ------------------------------------------------------- --check_frequency
+
+/// BaseCacheVariation::check_frequency_filter / get_frequency_data /
+/// _add_check_freq_data_to_vf / frequency_check_buffer.
+pub struct FreqFilter {
+    /// population as looked up (get_frequency_data's freq_pop_full)
+    full: String,
+    /// its second part (the population of a group), tried next
+    short: Option<String>,
+    /// uc(freq_pop): the label in FREQS
+    label: String,
+    freq: f64,
+    gt: bool,
+    lt: bool,
+    include: bool,
+}
+
+impl FreqFilter {
+    pub fn new(cfg: &crate::config::Config, valid: &[String]) -> Result<FreqFilter, String> {
+        let pop = cfg.s("freq_pop").unwrap_or("").to_string();
+        if pop.is_empty() {
+            return Err("ERROR: No population specified".into());
+        }
+        // check_frequency_filter (its substitutions are case sensitive)
+        let mut chk = pop.to_uppercase();
+        for (a, b) in [("EXAC", "ExAC"), ("ADJ", "Adj"), ("GNOMADE", "gnomADe"), ("GNOMADg", "gnomADg")] {
+            chk = chk.replacen(a, b, 1);
+        }
+        let mut parts = chk.split('_');
+        let (group, p) = (parts.next().unwrap_or(""), parts.next());
+        let ok = chk == "1KG_ALL" || valid.iter().any(|v| *v == chk) || (group == "1KG" && valid.iter().any(|v| Some(v.as_str()) == p));
+        if !ok {
+            return Err(format!("ERROR: Invalid population {pop} specified"));
+        }
+        // get_frequency_data (case insensitive substitutions)
+        let mut full = pop.to_uppercase();
+        for (a, b) in [("EXAC", "ExAC"), ("GNOMADG", "gnomADg"), ("GNOMADE", "gnomADe")] {
+            if let Some(i) = full.to_uppercase().find(a) {
+                full.replace_range(i..i + a.len(), b);
+            }
+        }
+        let short = full.split('_').nth(1).map(String::from);
+        let gl = cfg.s("freq_gt_lt").unwrap_or("").to_string();
+        Ok(FreqFilter {
+            full,
+            short,
+            label: pop.to_uppercase(),
+            freq: cfg.s("freq_freq").and_then(crate::config::perl_num).unwrap_or(0.0),
+            gt: gl == "gt",
+            lt: gl == "lt",
+            include: cfg.s("freq_filter").unwrap_or("") == "include",
+        })
+    }
+
+    fn pass(&self, f: &str) -> bool {
+        let f = crate::config::perl_num(f).unwrap_or(0.0);
+        (f >= self.freq && self.gt) || (f <= self.freq && self.lt)
+    }
+
+    /// The frequencies used for each alt allele and whether each passed
+    /// (None: no frequency data).
+    fn check(&self, vf: &crate::variant::Vf) -> Option<Vec<(String, String, bool)>> {
+        let existing = vf.existing.as_ref()?;
+        let vf_strand = if vf.strand == 0 { 1 } else { vf.strand };
+        let mut freq: Vec<(String, String)> = Vec::new();
+        let set = |freq: &mut Vec<(String, String)>, a: String, f: String| match freq.iter_mut().find(|(x, _)| *x == a) {
+            Some(e) => e.1 = f,
+            None => freq.push((a, f)),
+        };
+        let mut matched: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        for ex in existing {
+            let ex_strand = if ex.strand == 0 { 1 } else { ex.strand };
+            let flip = |a: &str| if vf_strand != ex_strand { crate::seq::revcomp(a) } else { a.to_string() };
+            let mut ex_alleles: Vec<String> = Vec::new();
+            for a in ex.allele_string().split('/') {
+                let a = flip(a);
+                if !ex_alleles.contains(&a) {
+                    ex_alleles.push(a);
+                }
+            }
+            if let Some(m) = &ex.matched {
+                for x in m {
+                    matched.insert(x.a_allele.clone(), x.b_allele.clone());
+                }
+            }
+            let mut total = 0.0;
+            let tmp = ex.get(&self.full).filter(|v| crate::perl::truthy(Some(v))).or_else(|| {
+                self.short.as_deref().and_then(|s| ex.get(s)).filter(|v| crate::perl::truthy(Some(v)))
+            });
+            // (the 1KG_ALL minor allele columns are not in current caches)
+            if let Some(tmp) = tmp {
+                for af in tmp.split(',') {
+                    let mut it = af.splitn(2, ':');
+                    let a = flip(it.next().unwrap_or(""));
+                    let f = it.next().unwrap_or("").to_string();
+                    total += crate::config::perl_num(&f).unwrap_or(0.0);
+                    ex_alleles.retain(|x| *x != a);
+                    set(&mut freq, a, f);
+                }
+            }
+            if ex_alleles.len() == 1 {
+                let a = ex_alleles.pop().unwrap();
+                set(&mut freq, a, crate::perl::fmt_num(1.0 - total));
+            }
+        }
+        if freq.is_empty() {
+            return None;
+        }
+        let get = |a: &str| freq.iter().find(|(x, _)| x == a).map(|(_, f)| f.clone()).filter(|f| crate::perl::truthy(Some(f)));
+        let mut out = Vec::new();
+        for alt in vf.allele_string.split('/').skip(1) {
+            let (f, pass) = match get(alt) {
+                Some(f) => {
+                    let p = self.pass(&f);
+                    (f, p)
+                }
+                None => match matched.get(alt).and_then(|b| get(b)) {
+                    Some(f) => {
+                        let p = self.pass(&f);
+                        (f, p)
+                    }
+                    None => ("NA".to_string(), false),
+                },
+            };
+            out.push((alt.to_string(), f, pass));
+        }
+        Some(out)
+    }
+
+    /// frequency_check_buffer: the variants kept, and how many were dropped.
+    pub fn apply(&self, vfs: Vec<crate::variant::Vf>) -> (Vec<crate::variant::Vf>, usize) {
+        let n = vfs.len();
+        let mut out = Vec::with_capacity(n);
+        for mut vf in vfs {
+            if vf.is_sv() {
+                // only sequence variants are looked up
+                if !self.include {
+                    out.push(vf);
+                }
+                continue;
+            }
+            let res = self.check(&vf);
+            if let Some(r) = &res {
+                vf.freq_check = Some((self.label.clone(), r.iter().map(|(a, f, _)| (a.clone(), f.clone())).collect()));
+            }
+            let all_passed = res.as_ref().is_some_and(|r| r.iter().all(|x| x.2));
+            let all_failed = res.as_ref().is_some_and(|r| r.iter().all(|x| !x.2));
+            let ref_a = vf.allele_string.split('/').next().unwrap_or("").to_string();
+            match (&res, self.include) {
+                (None, true) => {}
+                (Some(_), true) if all_passed => out.push(vf),
+                (Some(r), true) => {
+                    // the allele string changes but the variant is dropped
+                    let alts: Vec<&str> = r.iter().filter(|x| x.2).map(|x| x.0.as_str()).collect();
+                    vf.freq_allele_string = Some(std::iter::once(ref_a.as_str()).chain(alts).collect::<Vec<_>>().join("/"));
+                }
+                (None, false) => out.push(vf),
+                (Some(_), false) if all_failed => out.push(vf),
+                (Some(r), false) if !all_passed => {
+                    let alts: Vec<&str> = r.iter().filter(|x| !x.2).map(|x| x.0.as_str()).collect();
+                    vf.freq_allele_string = Some(std::iter::once(ref_a.as_str()).chain(alts).collect::<Vec<_>>().join("/"));
+                    out.push(vf);
+                }
+                _ => {}
+            }
+        }
+        let dropped = n - out.len();
+        (out, dropped)
+    }
+}

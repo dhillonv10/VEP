@@ -77,6 +77,11 @@ pub struct Vf {
     pub split_class: Option<String>,
     /// Co-located known variants (`--check_existing`), None when not looked up.
     pub existing: Option<Vec<std::sync::Arc<crate::colocated::Existing>>>,
+    /// --check_frequency: (population label, [(alt, frequency used)])
+    pub freq_check: Option<(String, Vec<(String, String)>)>,
+    /// --check_frequency changed the allele string after the transcript
+    /// and regulatory overlaps were made (only the intergenic one sees it)
+    pub freq_allele_string: Option<String>,
     /// `--custom` annotations from VCF/BED/bigWig sources
     pub custom: Option<crate::custom::CustomAnn>,
     pub base_allele_number: usize,

@@ -338,8 +338,11 @@ pub struct Runner {
     cur_seq: Option<(String, Arc<Vec<u8>>)>,
     /// Last mate chromosome sequence loaded for breakend transcripts.
     mate_seq: Option<(String, Arc<Vec<u8>>)>,
+    /// per chromosome: this buffer's regulatory region order
+    reg_rank: HashMap<String, HashMap<i64, usize>>,
     cache: Option<CacheState>,
     variation: Option<crate::colocated::VariationCache>,
+    freq_filter: Option<crate::colocated::FreqFilter>,
     customs: Vec<crate::custom::CustomSource>,
 }
 
@@ -392,6 +395,8 @@ struct CacheState {
     /// chromosome -> region index -> regulatory features (--regulatory)
     reg_loaded: HashMap<String, std::collections::BTreeMap<i64, Vec<crate::regfeat::RegFeature>>>,
     regulatory: bool,
+    /// regulatory regions of the previous buffer (still in VEP's memory)
+    reg_prev: HashSet<(String, i64)>,
     /// loaded regions, least recently used first
     lru: std::collections::VecDeque<(String, i64)>,
     max_regions: usize,
@@ -431,6 +436,7 @@ impl CacheState {
             loaded: HashMap::new(),
             reg_loaded: HashMap::new(),
             regulatory,
+            reg_prev: HashSet::new(),
             lru: Default::default(),
             max_regions: 24,
             filter,
@@ -532,6 +538,7 @@ impl Runner {
         }
         let mut cache: Option<CacheState> = None;
         let mut variation: Option<crate::colocated::VariationCache> = None;
+        let mut freq_filter: Option<crate::colocated::FreqFilter> = None;
         if cfg.on("cache") {
             let root = cfg.s("dir_cache").or(cfg.s("dir")).unwrap_or(".").to_string();
             let cd = crate::cache::CacheDir::open(&crate::cache::CacheOpts {
@@ -577,6 +584,9 @@ impl Runner {
                 && !cd.variation_cols.iter().any(|c| c == "gnomADe")
             {
                 return Err("ERROR: gnomAD data is not available in this cache\n".into());
+            }
+            if cfg.on("check_frequency") && !cd.variation_cols.is_empty() {
+                freq_filter = Some(crate::colocated::FreqFilter::new(&cfg, &cd.variation_cols)?);
             }
             if cfg.on("check_existing") && !cd.variation_cols.is_empty() {
                 variation = Some(crate::colocated::VariationCache::new(
@@ -736,8 +746,10 @@ impl Runner {
             max_sv_size,
             cur_seq: None,
             mate_seq: None,
+            reg_rank: HashMap::new(),
             cache,
             variation,
+            freq_filter,
             customs,
         })
     }
@@ -776,6 +788,26 @@ impl Runner {
             })
             .collect();
         let cache = self.cache.as_mut().unwrap();
+        if cache.regulatory {
+            // RegFeat regions (up_down_size 0) in buffer order; those kept
+            // in memory from the previous buffer come first
+            let mut order: Vec<(String, i64)> = Vec::new();
+            for (k, s, e) in &keys {
+                let Some(k) = k else { continue };
+                for r in cache.dir.regions(*s, *e, 0) {
+                    if !order.iter().any(|(c, x)| c == k && *x == r) {
+                        order.push((k.clone(), r));
+                    }
+                }
+            }
+            let (mut first, rest): (Vec<_>, Vec<_>) = order.iter().cloned().partition(|x| cache.reg_prev.contains(x));
+            first.extend(rest);
+            self.reg_rank.clear();
+            for (i, (c, r)) in first.into_iter().enumerate() {
+                self.reg_rank.entry(c).or_default().insert(r, i);
+            }
+            cache.reg_prev = order.into_iter().collect();
+        }
         let mut want: HashMap<String, Vec<i64>> = HashMap::new();
         for (k, s, e) in keys {
             let Some(k) = k else { continue };
@@ -800,7 +832,10 @@ impl Runner {
                     let trs = cache.filter(trs)?;
                     cache.loaded.entry(chr.clone()).or_default().insert(r, trs);
                     if cache.regulatory {
-                        let regs = crate::regfeat::load_reg_file(&cache.dir.reg_file(chr, r))?;
+                        let mut regs = crate::regfeat::load_reg_file(&cache.dir.reg_file(chr, r))?;
+                        for (i, f) in regs.iter_mut().enumerate() {
+                            f.occ = vec![(r, i)];
+                        }
                         cache.reg_loaded.entry(chr.clone()).or_default().insert(r, regs);
                     }
                     changed.insert(chr.clone());
@@ -1406,6 +1441,14 @@ impl Runner {
                 vf.existing = Some(v.lookup(&key, vf.start, vf.end, vf.strand, &vf.allele_string));
             }
         }
+        if let Some(ff) = &self.freq_filter {
+            let (kept, dropped) = ff.apply(vfs);
+            self.stats.filtered_variants += dropped as u64;
+            vfs = kept;
+            if vfs.is_empty() {
+                return Ok(());
+            }
+        }
         let chr = vfs[0].chr.clone();
         let key = self.chrom_key(&chr);
         let seq = self.chrom_seq(&chr);
@@ -1445,6 +1488,7 @@ impl Runner {
                 vep_compat: self.oc.vep_compat,
                 vis: vis.get(mk),
                 regs: None,
+                reg_rank: None,
                 mates: vec![],
             };
             let mut need: Vec<usize> = Vec::new();
@@ -1475,7 +1519,7 @@ impl Runner {
             .iter()
             .map(|mk| {
                 let cd = &self.chroms[mk];
-                ChromCtx { chr: mk.clone(), index: &cd.index, seqs: &cd.seqs, seq: &[], vep_compat: self.oc.vep_compat, vis: vis.get(mk), regs: None, mates: vec![] }
+                ChromCtx { chr: mk.clone(), index: &cd.index, seqs: &cd.seqs, seq: &[], vep_compat: self.oc.vep_compat, vis: vis.get(mk), regs: None, reg_rank: None, mates: vec![] }
             })
             .collect();
         let ctx = cd.map(|cd| ChromCtx {
@@ -1486,6 +1530,7 @@ impl Runner {
             vep_compat: self.oc.vep_compat,
             vis: key.as_ref().and_then(|k| vis.get(k)),
             regs: Some(&cd.regs),
+            reg_rank: key.as_ref().and_then(|k| self.reg_rank.get(k)),
             mates,
         });
         let oc = &self.oc;
