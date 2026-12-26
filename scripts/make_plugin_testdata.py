@@ -443,4 +443,24 @@ with open(p, "w") as fh:
         fh.write("21\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n" % row)
 bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "2")
 
+# PhenotypeOrthologous: GFF-like, attributes keyed by gene
+p = os.path.join(out, "pheno_ortho.gff")
+with open(p, "w") as fh:
+    rows = []
+    for gid, (n, st, en) in genes.items():
+        if rnd.random() < 0.3:
+            continue
+        at = ["gene_id=" + gid]
+        if rnd.random() < 0.7:
+            at.append("Rat_gene_id=ENSRNOG%011d" % rnd.randint(1, 10 ** 6))
+            at.append("Rat_Orthologous_phenotype=" + "| ".join(rnd.sample(["small body", "abnormal heart", "increased weight", "decreased fertility"], rnd.randint(1, 3))))
+        if rnd.random() < 0.7:
+            at.append("Mouse_gene_id=ENSMUSG%011d" % rnd.randint(1, 10 ** 6))
+            if rnd.random() < 0.8:
+                at.append("Mouse_Orthologous_phenotype=" + "|".join(rnd.sample(["lethality", "abnormal behavior", "short tail"], rnd.randint(1, 2))))
+        rows.append((st, en, ";".join(at)))
+    for st, en, a in sorted(rows):
+        fh.write("21\tEnsembl\tgene\t%d\t%d\t.\t+\t.\t%s\n" % (st, en, a))
+bgzip_tabix(p, "-p", "gff")
+
 print("plugin test data in", out)

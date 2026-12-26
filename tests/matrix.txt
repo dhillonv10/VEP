@@ -175,3 +175,9 @@ pl_trannot         | mixed21.vcf | --no_stats --plugin TranscriptAnnotator,file=
 pl_trannot_opts    | mixed21.vcf | --no_stats --tab --plugin TranscriptAnnotator,file=plugins/tr_annot.txt.gz,prefix=0,trim=0,cols=label:nope:note
 pl_trannot_json    | mixed21.vcf | --no_stats --json --plugin TranscriptAnnotator,file=plugins/tr_annot.txt.gz,prefix=TA,cols=score
 pl_trannot_bad     | mixed21.vcf | --no_stats --plugin TranscriptAnnotator,file=plugins/tr_annot.txt.gz,cols=nope
+pl_phenortho_asm   | mixed21.vcf | --no_stats --plugin PhenotypeOrthologous,file=plugins/pheno_ortho.gff.gz
+h_phenortho        | mixed21.vcf | --no_stats --plugin PhenotypeOrthologous,file=plugins/pheno_ortho.gff.gz --assembly GRCh38 | h21
+h_phenortho_rat    | mixed21.vcf | --no_stats --plugin PhenotypeOrthologous,file=plugins/pheno_ortho.gff.gz,model=rattus_norvegicus --assembly GRCh38 | h21
+h_phenortho_json   | mixed21.vcf | --no_stats --json --plugin PhenotypeOrthologous,file=plugins/pheno_ortho.gff.gz --assembly GRCh38 | h21
+h_phenortho_mjson  | mixed21.vcf | --no_stats --json --plugin PhenotypeOrthologous,file=plugins/pheno_ortho.gff.gz,model=mouse --assembly GRCh38 | h21
+h_phenortho_noasm  | mixed21.vcf | --no_stats --plugin PhenotypeOrthologous,file=plugins/pheno_ortho.gff.gz | h21

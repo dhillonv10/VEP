@@ -552,6 +552,8 @@ impl Runner {
             if let Some(a) = &cd.assembly {
                 if cfg.s("assembly").is_none() {
                     cfg.set("assembly", a);
+                    // plugins are created before VEP reads the cache info
+                    cfg.set("_assembly_from_cache", "1");
                 }
             }
             if cfg.s("fasta").is_none() && !cfg.on("no_fasta") {

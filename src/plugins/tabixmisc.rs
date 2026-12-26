@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::of::{Hash, V};
 
 pub fn registry() -> Vec<(&'static str, super::Ctor)> {
-    vec![("TranscriptAnnotator", transcript_annotator)]
+    vec![("TranscriptAnnotator", transcript_annotator), ("PhenotypeOrthologous", phenotype_orthologous)]
 }
 
 /// Perl `split /\t/`: trailing empty fields are dropped.
@@ -158,5 +158,147 @@ impl Plugin for TranscriptAnnotator {
             }
         }
         Out::none()
+    }
+}
+
+// -------------------------------------------------- PhenotypeOrthologous
+
+struct PhenoOrtho {
+    src: TabixSource<KeyedRec>,
+    model: Option<String>,
+    all_headers: bool,
+    json: bool,
+}
+
+fn phenotype_orthologous(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let h = params_to_hash(&params)?;
+    let Some(file) = h.get("file").filter(|f| crate::perl::truthy(Some(f))).cloned() else {
+        return Err("File needs to be specified to run the PhenotypeOrthologus plugin. \n".into());
+    };
+    let mut src = TabixSource::open(&[file])?.no_expand();
+    src.user_params(&h);
+    if cfg.on("_assembly_from_cache") || cfg.s("assembly") != Some("GRCh38") {
+        return Err("Assembly is not GRCh38, PhenotypeOrthologous only works with GRCh38. \n".into());
+    }
+    let mut model = h.get("model").cloned();
+    if let Some(m) = &model {
+        if !["rattus_norvegicus", "rat", "mouse", "mus_musculus"].contains(&m.as_str()) {
+            return Err("PhenotypeOrthologous plugin reports phenotypes for mouse or rat orthologs only\n".into());
+        }
+        model = Some(if m == "rattus_norvegicus" { "rat".into() } else if m == "mus_musculus" { "mouse".into() } else { m.clone() });
+    }
+    Ok(Box::new(PhenoOrtho {
+        src,
+        model,
+        all_headers: h.len() == 1,
+        json: cfg.s("output_format") == Some("json") || cfg.on("json"),
+    }))
+}
+
+const PO_RAT: [(&str, &str); 2] = [
+    ("PhenotypeOrthologous_Rat_geneid", "PhenotypeOrthologous RatGene associated with Rat"),
+    ("PhenotypeOrthologous_Rat_phenotype", "PhenotypeOrthologous RatPhenotypes associated with orthologous genes in Rat"),
+];
+const PO_MOUSE: [(&str, &str); 2] = [
+    ("PhenotypeOrthologous_Mouse_geneid", "PhenotypeOrthologous MouseGene associated with Mouse"),
+    ("PhenotypeOrthologous_Mouse_phenotype", "PhenotypeOrthologous MousePhenotypes associated with orthologous genes in Mouse"),
+];
+
+impl Plugin for PhenoOrtho {
+    fn name(&self) -> &str {
+        "PhenotypeOrthologous"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        let rat = self.all_headers || self.model.as_deref() == Some("rat");
+        let mouse = self.all_headers || self.model.as_deref() == Some("mouse");
+        if rat {
+            out.extend(PO_RAT.iter().map(|(k, d)| (k.to_string(), d.to_string())));
+        }
+        if mouse {
+            out.extend(PO_MOUSE.iter().map(|(k, d)| (k.to_string(), d.to_string())));
+        }
+        out
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let Some(t) = p.transcript() else { return Out::none() };
+        let gene = t.gene_id.clone().unwrap_or_default();
+        let model = self.model.clone();
+        let parse = move |l: &str, _: &TabixFile| -> Option<KeyedRec> {
+            let v: Vec<&str> = l.split('\t').collect();
+            let g = |i: usize| v.get(i).copied().unwrap_or("");
+            let mut f: Vec<(String, Option<String>)> = Vec::new();
+            for field in g(8).split(';') {
+                let mut it = field.split('=');
+                let k = it.next().unwrap_or("").to_string();
+                let val = it.next().map(String::from);
+                match f.iter_mut().find(|(x, _)| *x == k) {
+                    Some(e) => e.1 = val,
+                    None => f.push((k, val)),
+                }
+            }
+            let get = |k: &str| f.iter().find(|(x, _)| x == k).and_then(|(_, v)| v.clone());
+            let mut result = Vec::new();
+            let mut put = |key: &str, src: &str, only_true: bool| {
+                let v = get(src);
+                if only_true && !crate::perl::truthy(v.as_deref()) {
+                    return;
+                }
+                result.push((key.to_string(), pv(v.as_deref())));
+            };
+            match model.as_deref() {
+                None => {
+                    put("PhenotypeOrthologous_Rat_geneid", "Rat_gene_id", true);
+                    put("PhenotypeOrthologous_Rat_phenotype", "Rat_Orthologous_phenotype", true);
+                    put("PhenotypeOrthologous_Mouse_geneid", "Mouse_gene_id", true);
+                    put("PhenotypeOrthologous_Mouse_phenotype", "Mouse_Orthologous_phenotype", true);
+                }
+                Some("rat") => {
+                    put("PhenotypeOrthologous_Rat_geneid", "Rat_gene_id", false);
+                    put("PhenotypeOrthologous_Rat_phenotype", "Rat_Orthologous_phenotype", false);
+                }
+                _ => {
+                    put("PhenotypeOrthologous_Mouse_geneid", "Mouse_gene_id", false);
+                    put("PhenotypeOrthologous_Mouse_phenotype", "Mouse_Orthologous_phenotype", false);
+                }
+            }
+            Some(KeyedRec {
+                start: crate::perl::num(g(3)) as i64,
+                end: crate::perl::num(g(4)) as i64,
+                id: get("gene_id").unwrap_or_default(),
+                result,
+                ..Default::default()
+            })
+        };
+        let (mut s, mut e) = (p.vf.start, p.vf.end);
+        if s > e {
+            std::mem::swap(&mut s, &mut e);
+        }
+        let data = match self.src.get_data(&p.vf.chr, s, e, None, &parse) {
+            Ok(d) => d,
+            Err(e) => return Out::Die(e),
+        };
+        let res = data.into_iter().find(|d| d.id == gene);
+        if !self.json {
+            return Out::Fields(res.map(|r| r.result).unwrap_or_default());
+        }
+        let split = res
+            .map(|r| r.result)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(k, v)| match (&v, k.contains("Phenotype")) {
+                (V::S(s), true) => {
+                    let re = regex::Regex::new(r"\|\s*").unwrap();
+                    let mut parts: Vec<String> = re.split(s).map(String::from).collect();
+                    while parts.last().is_some_and(|x| x.is_empty()) {
+                        parts.pop();
+                    }
+                    (k, V::L(parts))
+                }
+                (V::Undef, true) => (k, V::L(vec![])),
+                _ => (k, v),
+            })
+            .collect();
+        Out::Fields(vec![("PhenotypeOrthologous".into(), V::H(split))])
     }
 }
