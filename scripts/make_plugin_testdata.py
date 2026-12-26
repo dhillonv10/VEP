@@ -463,4 +463,35 @@ with open(p, "w") as fh:
         fh.write("21\tEnsembl\tgene\t%d\t%d\t.\t+\t.\t%s\n" % (st, en, a))
 bgzip_tabix(p, "-p", "gff")
 
+# FunMotifs: intervals with a header line naming the columns
+p = os.path.join(out, "funmotifs.bed")
+with open(p, "w") as fh:
+    fh.write("#chr\tstart\tend\tmotif\tscore\tTFexpr \tTissue\n")
+    rows = []
+    for pos, r, a in sites:
+        if rnd.random() < 0.5:
+            continue
+        st = pos - rnd.randint(0, 10)
+        rows.append((st, st + rnd.randint(5, 20), "MA%04d.1" % rnd.randint(1, 999), "%.3f" % rnd.random(), rnd.choice(["0.5", ""]), rnd.choice(["liver", "blood"])))
+    for row in sorted(rows):
+        fh.write("21\t%d\t%d\t%s\t%s\t%s\t%s\n" % row)
+bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "3")
+
+# Geno2MP: VCF with HPO counts
+p = os.path.join(out, "geno2mp.vcf")
+with open(p, "w") as fh:
+    fh.write("##fileformat=VCFv4.2\n")
+    fh.write('##INFO=<ID=HPO_CT,Number=1,Type=Integer,Description="Number of HPO profiles">\n')
+    fh.write('##INFO=<ID=AFF_CT,Number=1,Type=Integer,Description="Affected individuals, count">\n')
+    fh.write('##INFO=<ID=GRCh37,Number=1,Type=String,Description="GRCh37 position">\n')
+    fh.write("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
+    for pos, r, a in sites:
+        if rnd.random() < 0.3:
+            continue
+        info = "HPO_CT=%d;AFF_CT=%d" % (rnd.randint(1, 30), rnd.randint(0, 5))
+        if rnd.random() < 0.5:
+            info += ";GRCh37=21_%d" % (pos + 1000)
+        fh.write("21\t%d\t.\t%s\t%s\t.\t.\t%s\n" % (pos, r, a, info))
+bgzip_tabix(p, "-p", "vcf")
+
 print("plugin test data in", out)

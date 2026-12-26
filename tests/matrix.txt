@@ -183,3 +183,8 @@ h_phenortho_mjson  | mixed21.vcf | --no_stats --json --plugin PhenotypeOrthologo
 h_phenortho_noasm  | mixed21.vcf | --no_stats --plugin PhenotypeOrthologous,file=plugins/pheno_ortho.gff.gz | h21
 h_eve_asm          | mixed21.vcf | --no_stats --plugin EVE,file=plugins/eve.vcf.gz | h21
 h_dbscsnv_asm      | mixed21.vcf | --no_stats --plugin dbscSNV,plugins/dbscSNV1.1_GRCh38.txt.gz | h21
+pl_funmotifs       | mixed21.vcf | --no_stats --plugin FunMotifs,plugins/funmotifs.bed.gz,motif,score,TFexpr,nope
+pl_funmotifs_one   | mixed21.vcf | --no_stats --plugin FunMotifs,plugins/funmotifs.bed.gz
+pl_geno2mp         | mixed21.vcf | --no_stats --plugin Geno2MP,file=plugins/geno2mp.vcf.gz
+pl_geno2mp_url     | mixed21.vcf | --no_stats --tab --plugin Geno2MP,file=plugins/geno2mp.vcf.gz,url=1,cols=HPO_CT:AFF_CT
+h_geno2mp          | mixed21.vcf | --no_stats --regulatory --plugin Geno2MP,file=plugins/geno2mp.vcf.gz,cols=AFF_CT | h21

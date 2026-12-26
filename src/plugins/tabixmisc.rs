@@ -7,7 +7,11 @@ use crate::config::Config;
 use crate::of::{Hash, V};
 
 pub fn registry() -> Vec<(&'static str, super::Ctor)> {
-    vec![("TranscriptAnnotator", transcript_annotator), ("PhenotypeOrthologous", phenotype_orthologous)]
+    vec![
+        ("TranscriptAnnotator", transcript_annotator), ("PhenotypeOrthologous", phenotype_orthologous),
+        ("FunMotifs", funmotifs),
+        ("Geno2MP", geno2mp),
+    ]
 }
 
 /// Perl `split /\t/`: trailing empty fields are dropped.
@@ -300,5 +304,215 @@ impl Plugin for PhenoOrtho {
             })
             .collect();
         Out::Fields(vec![("PhenotypeOrthologous".into(), V::H(split))])
+    }
+}
+
+// ------------------------------------------------------------- FunMotifs
+
+#[derive(Clone, Debug, Default)]
+struct MapRec {
+    start: i64,
+    end: i64,
+    vals: Vec<(String, Option<String>)>,
+}
+
+impl Rec for MapRec {
+    fn start(&self) -> i64 {
+        self.start
+    }
+    fn end(&self) -> i64 {
+        self.end
+    }
+}
+
+struct FunMotifs {
+    src: TabixSource<MapRec>,
+    headers: Vec<String>,
+    /// run() shifts the file name off its parameters
+    params: std::sync::Mutex<Vec<String>>,
+}
+
+fn funmotifs(_: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    if params.len() < 2 {
+        return Err("Insufficient input parameters found for FunMotifs plugin\n".into());
+    }
+    let h = params_to_hash(&params).unwrap_or_default();
+    let file = params[0].clone();
+    let mut src = TabixSource::open(&[file.clone()])?.no_expand();
+    src.user_params(&h);
+    // `bgzip -d -s 10000 FILE | head -n 1`
+    let mut headers = Vec::new();
+    if let Ok(f) = std::fs::File::open(&file) {
+        use std::io::BufRead;
+        let mut r = std::io::BufReader::new(flate2::read::MultiGzDecoder::new(f));
+        let mut l = String::new();
+        if r.read_line(&mut l).is_ok() && !l.is_empty() {
+            headers = l.split('\t').map(|x| x.trim_end().to_string()).collect();
+            while headers.last().is_some_and(|x| x.is_empty()) {
+                headers.pop();
+            }
+        }
+    }
+    if headers.is_empty() {
+        eprintln!("Unable to find header information within {file}");
+    }
+    Ok(Box::new(FunMotifs { src, headers, params: std::sync::Mutex::new(params) }))
+}
+
+impl Plugin for FunMotifs {
+    fn name(&self) -> &str {
+        "FunMotifs"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        vec![("FunMotifs".into(), "Annotated Transcription Factor Motifs".into())]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let (mut s, mut e) = (p.vf.start, p.vf.end);
+        if s > e {
+            std::mem::swap(&mut s, &mut e);
+        }
+        let headers = self.headers.clone();
+        let parse = move |l: &str, _: &TabixFile| -> Option<MapRec> {
+            let v = perl_split_tab(l);
+            let vals: Vec<(String, Option<String>)> = headers.iter().enumerate().map(|(i, h)| (h.clone(), v.get(i).cloned())).collect();
+            let get = |k: &str| vals.iter().rev().find(|(h, _)| h == k).and_then(|(_, v)| v.clone());
+            let start = crate::perl::num(&get("start").unwrap_or_default()) as i64;
+            let end = crate::perl::num(&get("end").unwrap_or_default()) as i64;
+            Some(MapRec { start, end, vals })
+        };
+        let data = match self.src.get_data(&p.vf.chr, s, e, None, &parse) {
+            Ok(d) => d,
+            Err(e) => return Out::Die(e),
+        };
+        let params = {
+            let mut ps = self.params.lock().unwrap();
+            let re = regex::Regex::new("(?i).gz").unwrap();
+            if ps.first().is_some_and(|x| re.is_match(x)) {
+                ps.remove(0);
+            }
+            ps.clone()
+        };
+        let res = data.into_iter().next();
+        let mut out: Vec<(String, V)> = Vec::new();
+        for para in params {
+            if !self.headers.contains(&para) {
+                continue;
+            }
+            let v = res.as_ref().and_then(|r| r.vals.iter().rev().find(|(h, _)| *h == para).and_then(|(_, v)| v.clone()));
+            if let Some(v) = v {
+                let k = format!("FM{para}");
+                out.retain(|(x, _)| *x != k);
+                out.push((k, V::S(v)));
+            }
+        }
+        Out::Fields(out)
+    }
+}
+
+// --------------------------------------------------------------- Geno2MP
+
+struct Geno2Mp {
+    src: TabixSource<KeyedRec>,
+    cols: Vec<String>,
+    url: bool,
+    header: Vec<(String, String)>,
+}
+
+fn geno2mp(_: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let h = params_to_hash(&params)?;
+    let Some(file) = h.get("file").cloned() else {
+        return Err("\nERROR: No Geno2MP file specified\nTry using 'file=path/to/Geno2MP/file.vcf.gz'\n".into());
+    };
+    let src = TabixSource::open(&[file])?.no_expand();
+    let url = h.get("url").is_some_and(|v| crate::perl::truthy(Some(v)));
+    let cols: Vec<String> = match h.get("cols").filter(|c| crate::perl::truthy(Some(c))) {
+        Some(c) => c.split(':').map(String::from).collect(),
+        None => vec!["HPO_CT".into()],
+    };
+    let re = regex::Regex::new(r#".*ID=(.*?),.*,Description="(.*)".*"#).unwrap();
+    let mut header: Vec<(String, String)> = Vec::new();
+    let mut lines = src.files[0].header.clone();
+    lines.extend(src.files[0].query_exact("1", 1, 1));
+    for l in &lines {
+        if !l.contains("##INFO") {
+            continue;
+        }
+        let Some(m) = re.captures(l) else { continue };
+        let (mut col, mut desc) = (m[1].to_string(), m[2].to_string());
+        if !cols.contains(&col) {
+            continue;
+        }
+        if col.contains("HPO_CT") {
+            col = "HPO_count".into();
+            desc = "Number of phenotypic profiles in Geno2MP".into();
+        }
+        let k = format!("Geno2MP_{col}");
+        header.retain(|(x, _)| *x != k);
+        header.push((k, desc));
+    }
+    if url {
+        header.retain(|(x, _)| x != "Geno2MP_URL");
+        header.push(("Geno2MP_URL".into(), "Link to Geno2MP variant page".into()));
+    }
+    Ok(Box::new(Geno2Mp { src, cols, url, header }))
+}
+
+impl Plugin for Geno2Mp {
+    fn name(&self) -> &str {
+        "Geno2MP"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        self.header.clone()
+    }
+    fn feature_types(&self) -> Vec<&'static str> {
+        vec!["Feature", "Intergenic"]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let (cols, url) = (self.cols.clone(), self.url);
+        let parse = move |l: &str, _: &TabixFile| -> Option<KeyedRec> {
+            let v: Vec<&str> = l.split('\t').collect();
+            let g = |i: usize| v.get(i).copied().unwrap_or("");
+            let (chrom, pos, r, alt) = (g(0), g(1), g(3), g(4));
+            let mut res: Vec<(String, V)> = Vec::new();
+            let mut grch37: Option<String> = None;
+            for att in g(7).split(';') {
+                let mut it = att.split('=');
+                let col = it.next().unwrap_or("").to_string();
+                let val = it.next().map(String::from);
+                if col == "GRCh37" {
+                    grch37 = val.clone();
+                }
+                if cols.contains(&col) {
+                    let c = if col.contains("HPO_CT") { "HPO_count".to_string() } else { col };
+                    let k = format!("Geno2MP_{c}");
+                    res.retain(|(x, _)| *x != k);
+                    res.push((k, pv(val.as_deref())));
+                }
+            }
+            if url {
+                let typ = if alt.len() == 1 && r.len() == 1 { "snp" } else { "indel" };
+                let (c, p) = match grch37.as_deref().filter(|g| crate::perl::truthy(Some(g))) {
+                    Some(g) => {
+                        let mut it = g.split('_');
+                        (it.next().unwrap_or("").to_string(), it.next().unwrap_or("").to_string())
+                    }
+                    None => (chrom.to_string(), pos.to_string()),
+                };
+                res.retain(|(x, _)| x != "Geno2MP_URL");
+                res.push(("Geno2MP_URL".into(), V::S(format!("https://geno2mp.gs.washington.edu/Geno2MP/#/variant/{c}/{p}/{r}%3E{alt}/{typ}"))));
+            }
+            let start = crate::perl::num(pos) as i64;
+            Some(KeyedRec { start, end: 0, r: r.into(), alt: alt.into(), id: String::new(), result: res })
+        };
+        let data = match self.src.get_data(&p.vf.chr, p.vf.start - 2, p.vf.end, None, &parse) {
+            Ok(d) => d,
+            Err(e) => return Out::Die(e),
+        };
+        for d in data {
+            if p.vf_matches(&d.r, &d.alt, d.start) {
+                return Out::Fields(d.result);
+            }
+        }
+        Out::none()
     }
 }
