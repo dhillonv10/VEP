@@ -418,7 +418,11 @@ pub fn release_base(sites: &Sites, division: &str, species: &str, assembly: Opti
 }
 
 fn fetch_text(url: &str) -> Result<String, String> {
-    let r = http::get(url, &http::Request { timeout_secs: Some(120), ..Default::default() })?;
+    fetch_text_t(url, 120)
+}
+
+fn fetch_text_t(url: &str, secs: u64) -> Result<String, String> {
+    let r = http::get(url, &http::Request { timeout_secs: Some(secs), ..Default::default() })?;
     if !(200..300).contains(&r.status) {
         return Err(format!("HTTP {} for {url}", r.status));
     }
@@ -434,8 +438,12 @@ fn listing(url: &str) -> Result<Vec<String>, String> {
 /// The newest Ensembl release: the REST server's answer, else the highest
 /// release-N directory on the FTP site.
 pub fn latest_release(ftp: &str) -> Result<u32, String> {
+    latest_release_t(ftp, 120)
+}
+
+fn latest_release_t(ftp: &str, secs: u64) -> Result<u32, String> {
     if ftp == DEFAULT_FTP {
-        if let Ok(t) = fetch_text(&format!("{REST}/info/data?content-type=application/json")) {
+        if let Ok(t) = fetch_text_t(&format!("{REST}/info/data?content-type=application/json"), secs) {
             if let Ok(crate::json::J::O(m)) = crate::json::parse(t.trim()) {
                 if let Some(crate::json::J::A(a)) = m.get("releases") {
                     if let Some(r) = a.iter().filter_map(|x| if let crate::json::J::N(n) = x { n.parse::<u32>().ok() } else { None }).max() {
@@ -1027,6 +1035,43 @@ pub fn update(path: &Path, sites: &Sites, to_release: Option<u32>, keep_old: boo
     let mut nm = m.clone();
     build(&mut nm, path, Some(path), quiet)?;
     Ok(path.to_path_buf())
+}
+
+// ------------------------------------------- run-time release checks
+
+/// The newest Ensembl release as last seen, from `{dir}/.vep_rs_release`,
+/// asking the network (briefly) when that answer is over a day old and
+/// `online`. None when it is unknown.
+pub fn known_latest(dir: &Path, online: bool) -> Option<u32> {
+    let f = dir.join(".vep_rs_release");
+    let saved = std::fs::read_to_string(&f).ok().and_then(|t| {
+        let mut it = t.split_whitespace();
+        Some((it.next()?.parse::<u32>().ok()?, it.next()?.parse::<u64>().ok()?))
+    });
+    if let Some((r, at)) = saved {
+        if now().saturating_sub(at) < CHECK_INTERVAL_SECS || !online {
+            return Some(r);
+        }
+    }
+    if !online || std::env::var_os("VEP_RS_NO_UPDATE_CHECK").is_some() {
+        return saved.map(|s| s.0);
+    }
+    match latest_release_t(DEFAULT_FTP, 5) {
+        Ok(r) => {
+            let _ = std::fs::write(&f, format!("{r} {}\n", now()));
+            Some(r)
+        }
+        Err(_) => saved.map(|s| s.0),
+    }
+}
+
+/// A warning when data of release `have` is older than the newest release.
+pub fn release_notice(dir: &Path, have: u32, what: &str, how: &str, online: bool) -> Option<String> {
+    if std::env::var_os("VEP_RS_NO_UPDATE_CHECK").is_some() {
+        return None;
+    }
+    let latest = known_latest(dir, online)?;
+    (latest > have).then(|| format!("WARNING: {what} is from Ensembl release {have}, but release {latest} is available; update with: {how}\n"))
 }
 
 // ------------------------------------------------------------------ CLI

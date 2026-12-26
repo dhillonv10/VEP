@@ -40,7 +40,7 @@ shift_genomic=i shift_length uploaded_allele database cache:s cache_version=i sh
 full_cache_dir=s dir_plugins=s offline fasta|fa=s fasta_dir=s no_fasta sereal synonyms=s bam=s use_transcript_ref \
 use_given_ref custom=s@ tmpdir=s gff=s gtf=s bigwig=s phyloP=s@ phastCons=s@ ucsc_assembly=s ucsc_data_root=s \
 custom_multi_allelic plugin=s@ safe debug \
-gff_vep_compat vep_compat threads=i version";
+gff_vep_compat vep_compat threads=i version no_update_check";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {

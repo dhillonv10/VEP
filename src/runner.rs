@@ -553,7 +553,7 @@ impl Runner {
         if cfg.on("cache") {
             let root = cfg.s("dir_cache").or(cfg.s("dir")).unwrap_or(".").to_string();
             let cd = crate::cache::CacheDir::open(&crate::cache::CacheOpts {
-                root_dir: root,
+                root_dir: root.clone(),
                 species: cfg.s("species").unwrap_or("homo_sapiens").to_string(),
                 cache_version: cfg.s("cache_version").or(cfg.s("db_version")).unwrap_or(of::API_VERSION).to_string(),
                 assembly: cfg.s("assembly").map(|s| s.to_string()),
@@ -578,6 +578,15 @@ impl Runner {
             if cfg.s("synonyms").is_none() {
                 if let Some(f) = cd.synonyms_file() {
                     cfg.set("synonyms", &f.to_string_lossy());
+                }
+            }
+            if !cfg.on("no_update_check") && !cfg.on("quiet") {
+                let ver: u32 = cfg.s("cache_version").or(cfg.s("db_version")).unwrap_or(of::API_VERSION).parse().unwrap_or(0);
+                let species = cfg.s("species").unwrap_or("homo_sapiens");
+                let how = format!("vep-rs install --cache --species {species} --assembly {}", cd.assembly.as_deref().unwrap_or("ASSEMBLY"));
+                // --offline runs stay off the network; they still warn from the last check
+                if let Some(w) = crate::ensdb::release_notice(Path::new(&root), ver, "the VEP cache", &how, !cfg.on("offline")) {
+                    eprint!("{w}");
                 }
             }
             cache = Some(CacheState::new(cd, &cfg)?);
