@@ -6,7 +6,7 @@ use crate::annotation::{self, ChromIndex};
 use crate::config::{mask_paths, Config};
 use crate::fasta::Genome;
 use crate::json::J;
-use crate::of::{self, ChromCtx, HeaderInfo, OutCfg, OutFmt, VfAnn};
+use crate::of::{self, ChromCtx, HeaderInfo, OutCfg, OutFmt, VfAnn, Vis};
 use crate::stats::{RunInfo, Stats};
 use crate::transcript::{TrSeqs, Transcript};
 use crate::variant::{trim_sequences, Vf};
@@ -319,6 +319,8 @@ pub struct Runner {
     chr_filter: Vec<String>,
     max_sv_size: i64,
     cur_seq: Option<(String, Arc<Vec<u8>>)>,
+    /// Last mate chromosome sequence loaded for breakend transcripts.
+    mate_seq: Option<(String, Arc<Vec<u8>>)>,
 }
 
 impl Runner {
@@ -452,6 +454,7 @@ impl Runner {
             chr_filter,
             max_sv_size,
             cur_seq: None,
+            mate_seq: None,
         })
     }
 
@@ -546,6 +549,10 @@ impl Runner {
         if len > self.max_sv_size {
             self.warner.skipped(&format!("variant size ({len}) is bigger than --max_sv_size ({})", self.max_sv_size), ln, Some(raw_line));
             vf.vep_skip = true;
+            // --json sets rest, which drops the variant outright
+            if self.cfg.on("rest") {
+                return false;
+            }
         }
         if !self.have_chr(vf) {
             self.warner.skipped(
@@ -927,24 +934,86 @@ impl Runner {
         let seq = self.chrom_seq(&chr);
         let empty: Vec<u8> = vec![];
         let seq_ref: &[u8] = seq.as_deref().map(|s| s.as_slice()).unwrap_or(&empty);
-        let cd = key.as_ref().and_then(|k| self.chroms.get(k));
-        let ctx = cd.map(|cd| ChromCtx { index: &cd.index, seqs: &cd.seqs, seq: seq_ref, vep_compat: self.oc.vep_compat });
-        let oc = &self.oc;
-        let threads = self.threads;
-        // annotate
-        let mut anns: Vec<VfAnn> = par_map(&vfs, threads, |_, vf| {
-            if vf.vep_skip {
-                VfAnn::default()
-            } else {
-                of::annotate_vf(vf, ctx.as_ref(), oc)
+        // the transcripts VEP loads for this buffer, per source chromosome
+        let ud = self.oc.up.max(self.oc.down);
+        let mut vis: HashMap<String, Vis> = HashMap::new();
+        let mut mate_keys: Vec<String> = Vec::new();
+        for vf in &vfs {
+            let bnds = of::sv_breakends(vf);
+            if !vf.vep_skip {
+                if let Some(k) = &key {
+                    vis.entry(k.clone()).or_insert_with(|| Vis { up_down: ud, ..Default::default() }).add(vf.start, vf.end);
+                }
             }
-        });
-        // vep_skip variants get no overlaps, so they are intergenic
-        for (vf, a) in vfs.iter().zip(anns.iter_mut()) {
-            if vf.vep_skip && a.tvs.is_empty() && a.intergenic.is_none() {
-                *a = of::annotate_vf(vf, None, oc);
+            for b in bnds {
+                let Some(k) = self.chrom_key(&b.chr) else { continue };
+                if !vf.vep_skip {
+                    vis.entry(k.clone()).or_insert_with(|| Vis { up_down: ud, ..Default::default() }).add(b.pos, b.pos);
+                }
+                if Some(&k) != key.as_ref() && !mate_keys.contains(&k) {
+                    mate_keys.push(k);
+                }
             }
         }
+        mate_keys.retain(|k| self.chroms.contains_key(k) && vis.contains_key(k));
+        // transcript sequences on mate chromosomes are built up front, so the
+        // contexts below need no chromosome sequence
+        for mk in &mate_keys {
+            let cd = &self.chroms[mk];
+            let probe = ChromCtx {
+                chr: mk.clone(),
+                index: &cd.index,
+                seqs: &cd.seqs,
+                seq: &[],
+                vep_compat: self.oc.vep_compat,
+                vis: vis.get(mk),
+                mates: vec![],
+            };
+            let mut need: Vec<usize> = Vec::new();
+            for vf in vfs.iter().filter(|v| v.is_sv()) {
+                need.extend(of::sv_candidates(vf, &probe, &self.oc).into_iter().filter(|&ti| cd.seqs[ti].get().is_none()));
+            }
+            if need.is_empty() {
+                continue;
+            }
+            let mseq = match &self.mate_seq {
+                Some((n, s)) if n == mk => Some(s.clone()),
+                _ => {
+                    let s = self.genome.as_mut().and_then(|g| g.chrom(mk));
+                    if let Some(s) = &s {
+                        self.mate_seq = Some((mk.clone(), s.clone()));
+                    }
+                    s
+                }
+            };
+            let cd = &self.chroms[mk];
+            let mseq = mseq.unwrap_or_default();
+            for ti in need {
+                cd.seqs[ti].get_or_init(|| Arc::new(cd.index.transcripts[ti].build_seqs(&mseq, self.oc.vep_compat)));
+            }
+        }
+        let cd = key.as_ref().and_then(|k| self.chroms.get(k));
+        let mates: Vec<ChromCtx> = mate_keys
+            .iter()
+            .map(|mk| {
+                let cd = &self.chroms[mk];
+                ChromCtx { chr: mk.clone(), index: &cd.index, seqs: &cd.seqs, seq: &[], vep_compat: self.oc.vep_compat, vis: vis.get(mk), mates: vec![] }
+            })
+            .collect();
+        let ctx = cd.map(|cd| ChromCtx {
+            chr: key.clone().unwrap_or_default(),
+            index: &cd.index,
+            seqs: &cd.seqs,
+            seq: seq_ref,
+            vep_compat: self.oc.vep_compat,
+            vis: key.as_ref().and_then(|k| vis.get(k)),
+            mates,
+        });
+        let oc = &self.oc;
+        let threads = self.threads;
+        // annotate (variants VEP skips still meet the transcripts loaded for
+        // the rest of the buffer)
+        let mut anns: Vec<VfAnn> = par_map(&vfs, threads, |_, vf| of::annotate_vf(vf, ctx.as_ref(), oc));
         // rejoin split multi-allelic variants
         if rejoin {
             let mut keep_v: Vec<Vf> = Vec::new();
@@ -997,9 +1066,12 @@ impl Runner {
 }
 
 /// The most severe SO term over all alternate alleles of all overlaps.
-fn display_consequence(va: &VfAnn) -> String {
+fn display_consequence(vf: &Vf, va: &VfAnn) -> String {
     let mut best: Option<crate::effects::Csq> = None;
-    for vfo in va.tvs.iter().chain(va.intergenic.iter()) {
+    // StructuralVariationFeature::get_all_OverlapConsequences only looks at
+    // the transcript overlaps, defaulting to intergenic_variant
+    let inter = if vf.is_sv() { None } else { va.intergenic.as_ref() };
+    for vfo in va.tvs.iter().chain(inter) {
         for a in vfo.alleles.iter().filter(|a| !a.is_reference) {
             for c in &a.r.consequences {
                 if best.is_none_or(|b| c.rank() < b.rank()) {
@@ -1008,14 +1080,18 @@ fn display_consequence(va: &VfAnn) -> String {
             }
         }
     }
-    best.map(|c| c.term().to_string()).unwrap_or_default()
+    match best {
+        Some(c) => c.term().to_string(),
+        None if vf.is_sv() => "intergenic_variant".into(),
+        None => String::new(),
+    }
 }
 
 fn render_vf(vf: &Vf, va: &VfAnn, oc: &OutCfg, ctx: Option<&ChromCtx>, mut st: Option<&mut Stats>, warn: &mut Vec<String>, s: &mut String) {
     let vfh = of::vf_hash(vf, oc);
     let log_vf = |st: &mut Option<&mut Stats>| {
         if let Some(st) = st.as_mut() {
-            st.log_vf_cons(vf, &display_consequence(va));
+            st.log_vf_cons(vf, &display_consequence(vf, va));
         }
     };
     match oc.fmt {

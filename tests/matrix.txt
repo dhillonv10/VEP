@@ -30,3 +30,9 @@ check_ref          | mixed21.vcf | --no_stats --check_ref --dont_skip
 biotype_filters    | mixed21.vcf | --no_stats --gencode_basic --symbol --biotype
 stats_text         | mixed21.vcf | --stats_text --stats_file STATSFILE
 stats_html         | mixed21.vcf | --stats_file STATSFILE
+sv_default         | sv21.vcf    | --no_stats
+sv_vcf_all         | sv21.vcf    | --no_stats --vcf --symbol --canonical --biotype --numbers --variant_class --hgvs --total_length --allele_number --uploaded_allele
+sv_overlaps        | sv21.vcf    | --no_stats --overlaps --symbol --numbers --variant_class --distance 2000
+sv_json            | sv21.vcf    | --no_stats --json --symbol --numbers --variant_class --overlaps
+sv_maxsize         | sv21.vcf    | --no_stats --max_sv_size 5000 --pick
+sv_stats           | sv21.vcf    | --stats_text --stats_file STATSFILE.txt --summary

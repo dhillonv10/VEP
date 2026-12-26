@@ -240,17 +240,86 @@ impl OutCfg {
     }
 }
 
+/// The transcripts VEP would load for one input buffer on one chromosome:
+/// those in the cache regions of the buffer's (non-skipped) variants and
+/// breakends, filtered to the variants' min/max range
+/// (AnnotationSource::get_all_features_by_InputBuffer). Variants VEP skips
+/// (vep_skip) still meet any of these transcripts that they overlap.
+#[derive(Clone, Debug, Default)]
+pub struct Vis {
+    pub blocks: std::collections::HashSet<i64>,
+    pub min: i64,
+    pub max: i64,
+    pub up_down: i64,
+}
+
+pub const CACHE_REGION_SIZE: i64 = 1_000_000;
+
+impl Vis {
+    /// get_regions_from_coords
+    pub fn add(&mut self, start: i64, end: i64) {
+        let (start, end) = if start > end { (end, start) } else { (start, end) };
+        if self.blocks.is_empty() && self.min == 0 && self.max == 0 {
+            self.min = start;
+            self.max = end;
+        } else {
+            self.min = self.min.min(start);
+            self.max = self.max.max(end);
+        }
+        // int(($_ - 1) / $cache_region_size) truncates toward zero
+        let rs = (start - self.up_down - 1) / CACHE_REGION_SIZE;
+        let re = (end + self.up_down - 1) / CACHE_REGION_SIZE;
+        for b in rs..=re {
+            self.blocks.insert(b);
+        }
+    }
+
+    pub fn visible(&self, tr: &Transcript) -> bool {
+        if self.blocks.is_empty() || !overlap(tr.start, tr.end, self.min - self.up_down, self.max + self.up_down) {
+            return false;
+        }
+        // features fetched for block b overlap [b*size+1, (b+1)*size]
+        let b0 = (tr.start - 1).div_euclid(CACHE_REGION_SIZE);
+        let b1 = (tr.end - 1).div_euclid(CACHE_REGION_SIZE);
+        (b0..=b1).any(|b| self.blocks.contains(&b))
+    }
+}
+
 /// Per-chromosome annotation context.
 pub struct ChromCtx<'a> {
+    /// Chromosome name of the annotation source.
+    pub chr: String,
     pub index: &'a ChromIndex,
     pub seqs: &'a [OnceLock<Arc<TrSeqs>>],
     pub seq: &'a [u8],
     pub vep_compat: bool,
+    pub vis: Option<&'a Vis>,
+    /// Other chromosomes named by breakends in the buffer: VEP loads their
+    /// transcripts too, and compares them with the buffer's variants by
+    /// position alone (InputBuffer::get_overlapping_vfs).
+    pub mates: Vec<ChromCtx<'a>>,
 }
 
 impl<'a> ChromCtx<'a> {
     pub fn tr_seqs(&self, i: usize) -> Arc<TrSeqs> {
         self.seqs[i].get_or_init(|| Arc::new(self.index.transcripts[i].build_seqs(self.seq, self.vep_compat))).clone()
+    }
+
+    /// The context and transcript index an allele was annotated against.
+    pub fn at(&self, a: &Ann) -> Option<(&ChromCtx<'a>, usize)> {
+        let ti = a.tr?;
+        match a.mate {
+            Some(m) => self.mates.get(m).map(|c| (c, ti)),
+            None => Some((self, ti)),
+        }
+    }
+
+    pub fn transcript(&self, a: &Ann) -> Option<&Transcript> {
+        self.at(a).map(|(c, ti)| &c.index.transcripts[ti])
+    }
+
+    fn visible(&self, ti: usize) -> bool {
+        self.vis.is_some_and(|v| v.visible(&self.index.transcripts[ti]))
     }
 }
 
@@ -269,6 +338,9 @@ pub struct Ann {
     /// merged into another VF by --minimal rejoin (VEP keeps the piece as
     /// the TranscriptVariation's variation feature).
     pub vf_coords: Option<(i64, i64)>,
+    /// Index into ChromCtx::mates when the transcript is on another
+    /// chromosome (structural variant breakends).
+    pub mate: Option<usize>,
 }
 
 /// One VariationFeatureOverlap (a transcript, or the intergenic region).
@@ -317,8 +389,145 @@ pub fn raw_alleles(vf: &Vf) -> Vec<(String, bool, usize)> {
     out
 }
 
+/// StructuralVariationFeature::get_breakends: only breakpoint classes
+/// have breakends.
+pub fn sv_breakends(vf: &Vf) -> &[crate::variant::Breakend] {
+    match &vf.sv {
+        Some(sv) if sv.class_so_term.contains("breakpoint") => &sv.breakends,
+        _ => &[],
+    }
+}
+
+/// The SVF's own breakend string set by _parse_breakends: ".REF" when any
+/// breakend is placed left of its mate, "REF." otherwise.
+fn sv_own_string(vf: &Vf) -> String {
+    let bnds = sv_breakends(vf);
+    let mut r: Option<String> = None;
+    for a in vf.allele_string.split('/') {
+        if bnds.iter().any(|b| b.string == a) {
+            continue;
+        }
+        // ^[\.]?([ACGTN]+)[\.]?$
+        let t = a.strip_prefix('.').unwrap_or(a);
+        let t = t.strip_suffix('.').unwrap_or(t);
+        r = if !t.is_empty() && t.bytes().all(|b| b"ACGTN".contains(&b)) { Some(t.to_string()) } else { None };
+    }
+    let r = r.unwrap_or_else(|| "N".into());
+    let left = bnds.iter().any(|b| b.string.starts_with('[') || b.string.starts_with(']'));
+    if left { format!(".{r}") } else { format!("{r}.") }
+}
+
+/// Transcripts a structural variant meets in one chromosome context:
+/// those whose up/downstream-extended span overlaps the variant or one of
+/// its breakend positions (compared by position alone, as VEP does),
+/// among the transcripts VEP loaded for the buffer.
+pub fn sv_candidates(vf: &Vf, c: &ChromCtx, oc: &OutCfg) -> Vec<usize> {
+    let (up, down) = (oc.up, oc.down);
+    let flank = up.max(down);
+    let span = |ti: usize| {
+        let tr = &c.index.transcripts[ti];
+        (tr.start - if tr.strand == 1 { up } else { down }, tr.end + if tr.strand == 1 { down } else { up })
+    };
+    let mut out: Vec<usize> = Vec::new();
+    let (lo, hi) = (vf.start.min(vf.end), vf.start.max(vf.end));
+    for ti in c.index.query(lo, hi, flank) {
+        let (fs, fe) = span(ti);
+        if overlap(vf.start, vf.end, fs, fe) {
+            out.push(ti);
+        }
+    }
+    for b in sv_breakends(vf) {
+        for ti in c.index.query(b.pos, b.pos, flank) {
+            let (fs, fe) = span(ti);
+            if overlap(b.pos, b.pos, fs, fe) {
+                out.push(ti);
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out.retain(|&ti| c.visible(ti));
+    out
+}
+
+/// Annotate a StructuralVariationFeature (TranscriptStructuralVariation
+/// and IntergenicStructuralVariation).
+fn annotate_sv_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
+    use crate::effects::{annotate_sv, SvAllele, SvClass};
+    let term = vf.class_so_term();
+    let class = SvClass::new(&term, vf.start, vf.end);
+    let opts = Options { numbers: oc.numbers, up: oc.up, down: oc.down, ..Default::default() };
+    let bnds = sv_breakends(vf);
+    let own = if bnds.is_empty() { String::new() } else { sv_own_string(vf) };
+    let mut out = VfAnn::default();
+    if let Some(ctx) = ctx {
+        let all = std::iter::once((None, ctx)).chain(ctx.mates.iter().enumerate().map(|(i, c)| (Some(i), c)));
+        for (mate, c) in all {
+            // the SVF's own chromosome is the buffer's (source) chromosome
+            let vf_same = mate.is_none();
+            for ti in sv_candidates(vf, c, oc) {
+                let tr: &Transcript = &c.index.transcripts[ti];
+                // StructuralVariationOverlap::new
+                let mut items: Vec<(String, usize, SvAllele)> = Vec::new();
+                if bnds.is_empty() {
+                    items.push((term.clone(), 1, SvAllele { same_chr: vf_same, start: vf.start, end: vf.end }));
+                } else {
+                    let close = |same: bool, s: i64, e: i64| same && overlap(s, e, tr.start - 5000, tr.end + 5000);
+                    if close(vf_same, vf.start, vf.end) {
+                        items.push((own.clone(), 0, SvAllele { same_chr: vf_same, start: vf.start, end: vf.end }));
+                    }
+                    for (i, b) in bnds.iter().enumerate() {
+                        let same = b.chr.eq_ignore_ascii_case(&tr.chrom);
+                        if close(same, b.pos, b.pos) {
+                            items.push((b.string.clone(), i + 1, SvAllele { same_chr: same, start: b.pos, end: b.pos }));
+                        }
+                    }
+                }
+                let svas: Vec<SvAllele> = items.iter().map(|x| x.2.clone()).collect();
+                let rs = if svas.is_empty() { vec![] } else { annotate_sv(tr, &c.tr_seqs(ti), vf.start, vf.end, &class, &svas, &opts) };
+                let affects_cds = rs.iter().any(|r| r.within_cds);
+                let anns: Vec<Ann> = items
+                    .into_iter()
+                    .zip(rs)
+                    .map(|((allele, num, _), r)| Ann {
+                        tr: Some(ti),
+                        allele,
+                        allele_number: num,
+                        is_reference: false,
+                        r,
+                        shift: None,
+                        pick: false,
+                        vf_coords: None,
+                        mate,
+                    })
+                    .collect();
+                // transcript_structural_variations is keyed by transcript
+                if let Some(p) = out.tvs.iter().position(|v| v.key == tr.id) {
+                    out.tvs.remove(p);
+                }
+                out.tvs.push(Vfo { key: tr.id.clone(), tr: Some(ti), alleles: anns, affects_cds });
+            }
+        }
+    }
+    out.tvs.sort_by(|a, b| a.key.cmp(&b.key));
+    if out.tvs.is_empty() {
+        // IntergenicStructuralVariation: with breakends no allele is close
+        // to the (absent) feature, so it has none.
+        let mut anns = Vec::new();
+        if bnds.is_empty() {
+            let r = TvaOut { consequences: vec![Csq::Intergenic], ..Default::default() };
+            anns.push(Ann { tr: None, allele: term.clone(), allele_number: 1, is_reference: false, r, shift: None, pick: false, vf_coords: None, mate: None });
+        }
+        out.intergenic = Some(Vfo { key: String::new(), tr: None, alleles: anns, affects_cds: false });
+    }
+    out
+}
+
 /// Annotate one variation feature against the transcripts of its chromosome.
 pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
+    if vf.is_sv() {
+        return annotate_sv_vf(vf, ctx, oc);
+    }
     let alleles = raw_alleles(vf);
     let need_ref = oc.process_ref_homs || vf.unique_ind;
     let so_class = vf.class_so_term();
@@ -357,6 +566,8 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
                 let fe = tr.end + if tr.strand == 1 { down } else { up };
                 overlap(vf.start, vf.end, fs, fe)
             })
+            // variants VEP skipped only meet transcripts loaded for others
+            .filter(|&ti| !vf.vep_skip || ctx.visible(ti))
             .collect();
         if oc.shift_3prime {
             // TranscriptVariation::new shifts every allele for every
@@ -401,7 +612,7 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
                 if !*is_ref && r.within_cds {
                     affects_cds = true;
                 }
-                anns.push(Ann { tr: Some(ti), allele: seq.clone(), allele_number: *num, is_reference: *is_ref, r, shift, pick: false, vf_coords: None });
+                anns.push(Ann { tr: Some(ti), allele: seq.clone(), allele_number: *num, is_reference: *is_ref, r, shift, pick: false, vf_coords: None, mate: None });
             }
             out.tvs.push(Vfo { key: tr.id.clone(), tr: Some(ti), alleles: anns, affects_cds });
         }
@@ -422,7 +633,7 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
                 }
                 _ => None,
             };
-            anns.push(Ann { tr: None, allele: seq.clone(), allele_number: *num, is_reference: *is_ref, r, shift, pick: false, vf_coords: None });
+            anns.push(Ann { tr: None, allele: seq.clone(), allele_number: *num, is_reference: *is_ref, r, shift, pick: false, vf_coords: None, mate: None });
         }
         out.intergenic = Some(Vfo { key: String::new(), tr: None, alleles: anns, affects_cds: false });
     }
@@ -472,7 +683,7 @@ fn pick_info(idx: usize, a: &Ann, ctx: Option<&ChromCtx>) -> PickInfo {
     ] {
         v.insert(k, d);
     }
-    if let (Some(ti), Some(ctx)) = (a.tr, ctx) {
+    if let Some((ctx, ti)) = ctx.and_then(|c| c.at(a)) {
         let tr = &ctx.index.transcripts[ti];
         v.insert("mane_select", if tr.mane_select { 0 } else { 1 });
         v.insert("mane_plus_clinical", if tr.mane_plus_clinical { 0 } else { 1 });
@@ -559,9 +770,9 @@ fn pick_per_gene(cands: &[usize], all: &[&Ann], order: &[String], ctx: Option<&C
     let mut ret = Vec::new();
     let mut by_gene: Vec<(String, Vec<usize>)> = Vec::new();
     for &i in cands {
-        match (all[i].tr, ctx) {
-            (Some(ti), Some(c)) => {
-                let g = c.index.transcripts[ti].gene_id.clone().unwrap_or_default();
+        match ctx.and_then(|c| c.transcript(all[i])) {
+            Some(tr) => {
+                let g = tr.gene_id.clone().unwrap_or_default();
                 match by_gene.iter_mut().find(|(k, _)| *k == g) {
                     Some((_, v)) => v.push(i),
                     None => by_gene.push((g, vec![i])),
@@ -732,6 +943,9 @@ pub fn vfoa_hash(
     if let Some(c) = ocs.first() {
         h.insert("IMPACT".into(), V::s(c.impact().as_str()));
     }
+    if vf.is_sv() {
+        return sv_vfoa_hash(h, a, pick, vf, oc, ctx);
+    }
     let mut allele = a.r.allele_override.clone().unwrap_or_else(|| a.allele.clone());
     if oc.shift_genomic && oc.shift_3prime {
         if let Some(s) = &a.shift {
@@ -776,7 +990,7 @@ pub fn vfoa_hash(
             }
         }
     }
-    let (Some(ti), Some(ctx)) = (a.tr, ctx) else {
+    let Some((ctx, ti)) = ctx.and_then(|c| c.at(a)) else {
         // IntergenicVariationAllele
         if oc.shift_3prime && oc.shift_genomic {
             if let Some(s) = &a.shift {
@@ -789,7 +1003,66 @@ pub fn vfoa_hash(
         return h;
     };
     let tr = &ctx.index.transcripts[ti];
-    // BaseTranscriptVariationAllele_to_output_hash
+    base_transcript_hash(&mut h, a, vf, oc, tr);
+    // TranscriptVariationAllele_to_output_hash
+    let shift_len = if oc.shift_3prime { a.shift.as_ref().map(|s| s.length).unwrap_or(0) } else { 0 };
+    if oc.shift_3prime && oc.shift_length {
+        h.insert("SHIFT_LENGTH".into(), V::S(shift_len.to_string()));
+    }
+    if oc.shift_genomic {
+        h.insert(
+            "Location".into(),
+            V::S(format!(
+                "{}:{}",
+                vf.chr,
+                format_coords(Some(vf.start + shift_len * tr.strand), Some(vf.end + shift_len * tr.strand))
+            )),
+        );
+    }
+    let sq = ctx.tr_seqs(ti);
+    if let Some(c) = &a.r.cdna_position {
+        let mut c = c.clone();
+        if oc.total_length {
+            c = format!("{}/{}", c, tr.length);
+        }
+        h.insert("cDNA_position".into(), V::S(c));
+    }
+    if let Some(x) = &a.r.amino_acids {
+        h.insert("Amino_acids".into(), V::S(x.clone()));
+    }
+    if let Some(x) = &a.r.codons {
+        h.insert("Codons".into(), V::S(x.clone()));
+    }
+    if let Some(c) = &a.r.cds_position {
+        let mut c = c.clone();
+        if oc.total_length && !sq.translateable.is_empty() {
+            c = format!("{}/{}", c, sq.translateable.len());
+        }
+        h.insert("CDS_position".into(), V::S(c));
+    }
+    if let Some(c) = &a.r.protein_position {
+        let mut c = c.clone();
+        if oc.total_length {
+            if let Some(p) = sq.peptide.as_ref().filter(|p| !p.is_empty()) {
+                c = format!("{}/{}", c, p.len());
+            }
+        }
+        h.insert("Protein_position".into(), V::S(c));
+    }
+    if let Some(x) = &a.r.hgvsc {
+        h.insert("HGVSc".into(), V::S(x.clone()));
+    }
+    if let Some(x) = &a.r.hgvsp {
+        h.insert("HGVSp".into(), V::S(x.clone()));
+    }
+    if let Some(o) = a.r.hgvs_offset {
+        h.insert("HGVS_OFFSET".into(), V::S(o.to_string()));
+    }
+    h
+}
+
+/// BaseTranscriptVariationAllele_to_output_hash
+fn base_transcript_hash(h: &mut Hash, a: &Ann, vf: &Vf, oc: &OutCfg, tr: &Transcript) {
     h.insert("Feature_type".into(), V::s("Transcript"));
     let mut feat = tr.id.clone();
     if oc.transcript_version && tr.version.is_some() && !ends_with_version(&feat) {
@@ -857,21 +1130,37 @@ pub fn vfoa_hash(
             h.insert("TSL".into(), V::S(d.to_string()));
         }
     }
-    // TranscriptVariationAllele_to_output_hash
-    let shift_len = if oc.shift_3prime { a.shift.as_ref().map(|s| s.length).unwrap_or(0) } else { 0 };
-    if oc.shift_3prime && oc.shift_length {
-        h.insert("SHIFT_LENGTH".into(), V::S(shift_len.to_string()));
+}
+
+/// BaseStructuralVariationOverlapAllele_to_output_hash and the
+/// StructuralVariationOverlapAllele / TranscriptStructuralVariationAllele /
+/// IntergenicStructuralVariationAllele specialisations.
+fn sv_vfoa_hash(mut h: Hash, a: &Ann, pick: bool, vf: &Vf, oc: &OutCfg, ctx: Option<&ChromCtx>) -> Hash {
+    h.insert("Allele".into(), V::S(a.allele.clone()));
+    if oc.allele_number {
+        h.insert("ALLELE_NUM".into(), V::S(a.allele_number.to_string()));
     }
-    if oc.shift_genomic {
-        h.insert(
-            "Location".into(),
-            V::S(format!(
-                "{}:{}",
-                vf.chr,
-                format_coords(Some(vf.start + shift_len * tr.strand), Some(vf.end + shift_len * tr.strand))
-            )),
-        );
+    if pick {
+        h.insert("PICK".into(), V::s("1"));
     }
+    let Some((ctx, ti)) = ctx.and_then(|c| c.at(a)) else {
+        return h;
+    };
+    let tr = &ctx.index.transcripts[ti];
+    h.insert("Feature_type".into(), V::s("Transcript"));
+    if !vf.class_so_term().contains("breakpoint") {
+        let os = vf.start.max(tr.start);
+        let oe = vf.end.min(tr.end);
+        let len = oe - os + 1;
+        let pc = 100.0 * (len as f64 / (tr.end - tr.start + 1) as f64);
+        if len > 0 {
+            h.insert("OverlapBP".into(), V::S(len.to_string()));
+        }
+        if pc > 0.0 {
+            h.insert("OverlapPC".into(), V::S(format!("{pc:.2}")));
+        }
+    }
+    base_transcript_hash(&mut h, a, vf, oc, tr);
     let sq = ctx.tr_seqs(ti);
     if let Some(c) = &a.r.cdna_position {
         let mut c = c.clone();
@@ -879,12 +1168,6 @@ pub fn vfoa_hash(
             c = format!("{}/{}", c, tr.length);
         }
         h.insert("cDNA_position".into(), V::S(c));
-    }
-    if let Some(x) = &a.r.amino_acids {
-        h.insert("Amino_acids".into(), V::S(x.clone()));
-    }
-    if let Some(x) = &a.r.codons {
-        h.insert("Codons".into(), V::S(x.clone()));
     }
     if let Some(c) = &a.r.cds_position {
         let mut c = c.clone();
@@ -901,15 +1184,6 @@ pub fn vfoa_hash(
             }
         }
         h.insert("Protein_position".into(), V::S(c));
-    }
-    if let Some(x) = &a.r.hgvsc {
-        h.insert("HGVSc".into(), V::S(x.clone()));
-    }
-    if let Some(x) = &a.r.hgvsp {
-        h.insert("HGVSp".into(), V::S(x.clone()));
-    }
-    if let Some(o) = a.r.hgvs_offset {
-        h.insert("HGVS_OFFSET".into(), V::S(o.to_string()));
     }
     h
 }

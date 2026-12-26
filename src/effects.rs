@@ -3,6 +3,9 @@
 //! with the TranscriptVariation(Allele) codon, peptide and HGVS logic.
 
 use crate::seq::{is_all_nucleotides, is_unambiguous_dna, psubstr, psubstr_replace, revcomp, seq3, translate, translate_codon};
+mod sv;
+pub use sv::{annotate_sv, SvAllele, SvClass};
+
 use crate::transcript::{first_last, Seg, TrSeqs, Transcript};
 use std::cell::Cell;
 
@@ -234,6 +237,8 @@ impl Csq {
             NonCodingTranscript => &[("protein_coding", 0), ("within_feature", 1)],
             CodingTranscript => &[("protein_coding", 1), ("within_feature", 1)],
             Upstream | Downstream | Intergenic | SequenceVariant => &[("within_feature", 0)],
+            FeatureElongation => &[("increase_length", 1), ("sv", 1)],
+            FeatureTruncation => &[("decrease_length", 1), ("sv", 1)],
             _ => &[],
         }
     }
@@ -439,6 +444,11 @@ struct Tva<'a> {
     pub prediction: bool,
     /// --remove_hgvsp_version
     pub remove_hgvsp_version: bool,
+    /// Structural variant class predicates (TranscriptStructuralVariation).
+    sv: Option<sv::SvClass>,
+    /// _bvfo_preds returned early: the SV covers the whole transcript, so
+    /// only complete_overlap, within_feature and the biotype are set.
+    sv_early: bool,
 }
 
 /// Perl-style predicate cache: the slot is set to false *before* computing,
@@ -555,6 +565,20 @@ impl<'a> Tva<'a> {
 
     #[allow(clippy::too_many_arguments)]
     fn build(tr: &'a Transcript, sq: &'a TrSeqs, vs: i64, ve: i64, ref_vfs: &str, alt_vfs: &str, up_dist: i64, down_dist: i64) -> Tva<'a> {
+        let mut t = Self::build_bare(tr, sq, vs, ve, ref_vfs, alt_vfs, up_dist, down_dist);
+        if t.pre.within_feature && t.tr.coding.is_some() {
+            let c = t.c;
+            t.ref_codon = t.codon_for(&c, &t.ref_vfs.clone(), true);
+            t.alt_codon = t.codon_for(&c, &t.alt_vfs.clone(), false);
+            t.ref_pep = t.peptide_for(t.ref_codon.as_deref(), &t.ref_vfs.clone());
+            t.alt_pep = t.peptide_for(t.alt_codon.as_deref(), &t.alt_vfs.clone());
+        }
+        t
+    }
+
+    /// Coordinates, pre-consequence predicates and intron effects only.
+    #[allow(clippy::too_many_arguments)]
+    fn build_bare(tr: &'a Transcript, sq: &'a TrSeqs, vs: i64, ve: i64, ref_vfs: &str, alt_vfs: &str, up_dist: i64, down_dist: i64) -> Tva<'a> {
         let mut t = Tva {
             tr,
             sq,
@@ -589,6 +613,8 @@ impl<'a> Tva<'a> {
             inv_shift: 0,
             unshifted_vs: None,
             unshifted_cdna: None,
+            sv: None,
+            sv_early: false,
         };
         let (cdna, cds, c) = t.coords_at(0);
         t.cdna = cdna;
@@ -596,12 +622,6 @@ impl<'a> Tva<'a> {
         t.c = c;
         t.compute_pre();
         t.compute_intron_effects();
-        if t.pre.within_feature && t.tr.coding.is_some() {
-            t.ref_codon = t.codon_for(&c, &t.ref_vfs.clone(), true);
-            t.alt_codon = t.codon_for(&c, &t.alt_vfs.clone(), false);
-            t.ref_pep = t.peptide_for(t.ref_codon.as_deref(), &t.ref_vfs.clone());
-            t.alt_pep = t.peptide_for(t.alt_codon.as_deref(), &t.alt_vfs.clone());
-        }
         t
     }
 
@@ -664,6 +684,24 @@ impl<'a> Tva<'a> {
     fn pre_value(&self, key: &str) -> Option<i32> {
         let p = &self.pre;
         let b = |x: bool| if x { Some(1) } else { None };
+        if let Some(sv) = &self.sv {
+            match key {
+                "sv" => return Some(1),
+                "deletion" => return b(sv.del_pred),
+                "decrease_length" => return b(sv.del_pred || sv.bp_pred),
+                "insertion" | "increase_length" => return b(sv.ins_pred),
+                "chromosome_breakpoint" => return b(sv.bp_pred),
+                "snp" | "ref_length" | "alt_length" => return None,
+                _ => {}
+            }
+            if self.sv_early {
+                return match key {
+                    "complete_overlap" | "within_feature" => Some(1),
+                    other if other == self.tr.biotype => Some(1),
+                    _ => None,
+                };
+            }
+        }
         match key {
             "complete_overlap" => b(p.complete_overlap),
             "deletion" | "decrease_length" => b(p.ref_length > p.alt_length),

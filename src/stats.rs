@@ -89,7 +89,7 @@ impl Stats {
                 self.transcripts.insert(f.clone());
             }
         }
-        if let (Some(ti), Some(ctx)) = (a.tr, ctx) {
+        if let Some((ctx, ti)) = ctx.and_then(|c| c.at(a)) {
             if let Some(tp) = a.r.translation_start.filter(|&x| x != 0) {
                 let sq = ctx.tr_seqs(ti);
                 let plen = sq.peptide.as_ref().map(|p| p.len()).unwrap_or(0) as i64;

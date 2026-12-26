@@ -147,6 +147,18 @@ def variant_id(line):
     return f[2] if len(f) > 7 and re.match(r"^\S+\t\d+\t", line) else f[0]
 
 
+def matrix_args():
+    """name -> argument string from tests/matrix.txt"""
+    out = {}
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests", "matrix.txt")
+    for line in open(path):
+        if line.startswith("#") or "|" not in line:
+            continue
+        parts = [x.strip() for x in line.split("|")]
+        out[parts[0]] = parts[2] if len(parts) > 2 else ""
+    return out
+
+
 def main():
     pat = re.compile(sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ".")
     verbose = "-v" in sys.argv
@@ -161,7 +173,7 @@ def main():
             print(f"{name:20s} MISSING")
             total_bad += 1
             continue
-        if name.startswith("json"):
+        if name.startswith("json") or "--json" in matrix_args().get(name, ""):
             n, d = compare_json(t, r)
         else:
             n, d = compare_lines(name, t, r, name in UNORDERED, verbose)
