@@ -197,6 +197,11 @@ impl Tabix {
         Ok(Tabix { path: path.to_path_buf(), file, idx, block: None })
     }
 
+    /// The index's comment character and number of skipped header lines.
+    pub fn meta_skip(&self) -> (u8, i32) {
+        (self.idx.conf.meta, self.idx.conf.skip)
+    }
+
     pub fn seqnames(&self) -> &[String] {
         &self.idx.names
     }

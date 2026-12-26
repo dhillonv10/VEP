@@ -12,6 +12,10 @@ pub fn registry() -> Vec<(&'static str, super::Ctor)> {
         ("MTR", mtr),
         ("CAPICE", capice),
         ("EVE", eve),
+        ("VARITY", varity),
+        ("PrimateAI", primate_ai),
+        ("dbscSNV", dbscsnv),
+        ("gnomADc", gnomadc),
     ]
 }
 
@@ -912,5 +916,308 @@ impl Plugin for Eve {
             },
             Err(e) => Out::Die(e),
         }
+    }
+}
+
+/// Last header line split on whitespace (`[split]` of tabix -h output).
+fn ws_headers(f: &TabixFile) -> Vec<String> {
+    f.header.last().map(|l| l.trim_start_matches('#').split_whitespace().map(String::from).collect()).unwrap_or_default()
+}
+
+/// A line as a hash of its columns.
+#[derive(Clone, Debug, Default)]
+pub struct ColRec {
+    pub pos: i64,
+    pub cols: Vec<(String, String)>,
+}
+impl Rec for ColRec {
+    fn start(&self) -> i64 {
+        self.pos
+    }
+    fn end(&self) -> i64 {
+        self.pos
+    }
+}
+impl ColRec {
+    pub fn get(&self, k: &str) -> Option<&str> {
+        self.cols.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str())
+    }
+    pub fn parse(line: &str, headers: &[String], pos_col: &str) -> ColRec {
+        let line = line.trim_end_matches('\r');
+        let v: Vec<&str> = line.split('\t').collect();
+        let cols: Vec<(String, String)> = headers.iter().enumerate().filter_map(|(i, h)| v.get(i).map(|x| (h.clone(), x.to_string()))).collect();
+        let pos = cols.iter().find(|(k, _)| k == pos_col).map(|(_, x)| crate::perl::num(x) as i64).unwrap_or(0);
+        ColRec { pos, cols }
+    }
+}
+
+// ---------------------------------------------------------------- VARITY
+
+struct Varity {
+    src: TabixSource<ScoreRec>,
+}
+
+fn varity(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let h = params_to_hash(&params)?;
+    let file = if h.is_empty() { params.first().cloned().unwrap_or_default() } else { h.get("file").cloned().unwrap_or_default() };
+    let mut src = TabixSource::open(&[file])?.no_expand();
+    src.user_params(&h);
+    if cfg.s("assembly") != Some("GRCh37") {
+        return Err("Assembly is not GRCh37, VARITY only works with GRCh37. \n".into());
+    }
+    Ok(Box::new(Varity { src }))
+}
+
+impl Plugin for Varity {
+    fn name(&self) -> &str {
+        "VARITY"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        vec![
+            ("VARITY_R".into(), "Pathogenicity score predicted by the VARITY_R model, specialized in rare missense variants (MAF < 0.5%)".into()),
+            ("VARITY_ER".into(), "Prediction by VARITY_ER model which was specialized in predicting extremely rare missense variants (No Allele count in gnomAD database)".into()),
+            ("VARITY_R_LOO".into(), "Pathogenicity score predicted by the VARITY_R model with the Leave-one-variant-out (LOO) strategy.".into()),
+            ("VARITY_ER_LOO".into(), "Pathogenicity score predicted by the VARITY_ER model with the Leave-one-variant-out (LOO) strategy.".into()),
+        ]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        if !p.has_term("missense_variant") {
+            return Out::none();
+        }
+        let parse = |l: &str, _: &TabixFile| -> Option<ScoreRec> {
+            let v: Vec<&str> = l.split('\t').collect();
+            Some(ScoreRec {
+                start: num_col(&v, 1),
+                r: col(&v, 2).unwrap_or("").into(),
+                alt: col(&v, 3).unwrap_or("").into(),
+                extra: (5..8).map(|i| col(&v, i).unwrap_or("").to_string()).collect(),
+                result: vec![
+                    ("VARITY_R".into(), pv(col(&v, 8))),
+                    ("VARITY_ER".into(), pv(col(&v, 9))),
+                    ("VARITY_R_LOO".into(), pv(col(&v, 10))),
+                    ("VARITY_ER_LOO".into(), pv(col(&v, 11))),
+                ],
+                ..Default::default()
+            })
+        };
+        let data = match self.src.get_data(&p.vf.chr, p.vf.start, p.vf.end, None, &parse) {
+            Ok(d) => d,
+            Err(e) => return Out::Die(e),
+        };
+        let (rp, ap) = p.peptides();
+        let tl = p.a.r.translation_start.map(|t| t.to_string());
+        for d in data {
+            let ok = tl.as_deref() == Some(d.extra[0].as_str()) && rp.as_deref() == Some(d.extra[1].as_str()) && ap.as_deref() == Some(d.extra[2].as_str());
+            if ok && p.vf_matches(&d.r, &d.alt, d.start) {
+                return fields(&d.result);
+            }
+        }
+        Out::none()
+    }
+}
+
+// ------------------------------------------------------------- PrimateAI
+
+struct PrimateAi {
+    src: TabixSource<ScoreRec>,
+    cols: (usize, usize, usize),
+}
+
+fn primate_ai(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let file = params.first().cloned().unwrap_or_default();
+    if file.is_empty() || !std::path::Path::new(&file).exists() {
+        return Err(format!("ERROR: PrimateAI scores file {file} not found\n"));
+    }
+    let asm = cfg.s("assembly").unwrap_or("");
+    let src = TabixSource::open(&[file.clone()])?.no_expand();
+    if file.contains("GRCh37") && asm != "GRCh37" {
+        return Err("The PrimateAI scores file contains GRCh37 coordinates, but you have not selected the GRCh37 assembly in your input. Please check and try again.\n".into());
+    } else if !file.contains("GRCh37") && file.contains("GRCh38") && asm != "GRCh38" {
+        return Err("The PrimateAI scores file contains GRCh38 coordinates, but you have not selected the GRCh38 assembly in your input. Please check and try again.\n".into());
+    }
+    let Some(hl) = src.files[0].header.iter().rev().find(|l| l.starts_with("#chr")) else {
+        return Err(format!("ERROR: Could not read headers from {file}\n"));
+    };
+    let headers: Vec<&str> = hl[1..].split('\t').collect();
+    let idx = |h: &str| headers.iter().rposition(|x| *x == h);
+    for h in ["pos", "alt", "primateDL_score"] {
+        if idx(h).is_none() {
+            return Err(format!("ERROR: The required {h} header is missing from {file}\n"));
+        }
+    }
+    let cols = (idx("pos").unwrap(), idx("alt").unwrap(), idx("primateDL_score").unwrap());
+    Ok(Box::new(PrimateAi { src, cols }))
+}
+
+impl Plugin for PrimateAi {
+    fn name(&self) -> &str {
+        "PrimateAI"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        vec![("PrimateAI".into(), "PrimateAI score for variants".into())]
+    }
+    fn feature_types(&self) -> Vec<&'static str> {
+        vec!["Feature", "Intergenic"]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let mut allele = p.a.allele.clone();
+        if !(allele.len() == 1 && b"ACGT".contains(&allele.as_bytes()[0])) {
+            return Out::none();
+        }
+        let vf = p.vf;
+        let (s, e) = (vf.start.min(vf.end), vf.start.max(vf.end));
+        if vf.strand < 0 {
+            allele = crate::seq::revcomp(&allele);
+        }
+        let (pc, ac, sc) = self.cols;
+        let bad = std::cell::Cell::new(false);
+        let parse = |l: &str, _: &TabixFile| -> Option<ScoreRec> {
+            let v: Vec<&str> = l.split('\t').collect();
+            let (Some(pos), Some(alt), Some(score)) = (col(&v, pc), col(&v, ac), col(&v, sc)) else {
+                bad.set(true);
+                return None;
+            };
+            let pos = crate::perl::num(pos) as i64;
+            Some(ScoreRec { start: pos, end: pos, alt: alt.into(), result: vec![("PrimateAI".into(), V::S(score.into()))], ..Default::default() })
+        };
+        let data = match self.src.get_data(&vf.chr, s, e, None, &parse) {
+            Ok(d) => d,
+            Err(e) => return Out::Die(e),
+        };
+        if bad.get() {
+            return Out::Die("ERROR: one or more necessary values (pos, alt or primateDL_score) are missing from the input file \n".into());
+        }
+        match data.into_iter().find(|d| d.start == s && d.end == e && d.alt == allele) {
+            Some(d) => fields(&d.result),
+            None => Out::none(),
+        }
+    }
+}
+
+// --------------------------------------------------------------- dbscSNV
+
+struct DbscSnv {
+    src: TabixSource<ColRec>,
+    headers: Vec<String>,
+    pos_column: String,
+}
+
+fn dbscsnv(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let file = params.first().cloned().unwrap_or_default();
+    let src = TabixSource::open(&[file.clone()])?.no_expand();
+    let headers = ws_headers(&src.files[0]);
+    for h in ["alt", "Ensembl_gene"] {
+        if !headers.iter().any(|x| x == h) {
+            return Err(format!("ERROR: Could not find required column {h} in {file}\n"));
+        }
+    }
+    let asm = params.get(1).filter(|a| crate::perl::truthy(Some(a))).cloned().or_else(|| cfg.s("assembly").map(String::from));
+    let pos_column = match asm.as_deref() {
+        Some("GRCh37") => "pos".to_string(),
+        Some("GRCh38") => "hg38_pos".to_string(),
+        Some(a) => return Err(format!("ERROR: Assembly \"{a}\" is not compatible with this plugin\n")),
+        None => return Err("ERROR: Could not establish which position column to use based on assembly; try setting assembly manually with --assembly\n".into()),
+    };
+    if pos_column == "hg38_pos" && !headers.iter().any(|x| x == "hg38_pos") {
+        return Err(format!("ERROR: Could not find hg38_pos column in {file}\n"));
+    }
+    Ok(Box::new(DbscSnv { src, headers, pos_column }))
+}
+
+impl Plugin for DbscSnv {
+    fn name(&self) -> &str {
+        "dbscSNV"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        vec![("ada_score".into(), "dbscSNV ADA score".into()), ("rf_score".into(), "dbscSNV RF score".into())]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let vf = p.vf;
+        if vf.start != vf.end {
+            return Out::none();
+        }
+        let Some(allele) = snv_allele(p) else { return Out::none() };
+        let headers = self.headers.clone();
+        let pc = self.pos_column.clone();
+        let parse = move |l: &str, _: &TabixFile| Some(ColRec::parse(l, &headers, &pc));
+        let data = match self.src.get_data(&vf.chr, vf.start - 1, vf.end, None, &parse) {
+            Ok(d) => d,
+            Err(e) => return Out::Die(e),
+        };
+        let Some(d) = data.into_iter().find(|d| d.pos == vf.start && d.get("alt") == Some(allele.as_str())) else { return Out::none() };
+        Out::Fields(["ada_score", "rf_score"].iter().filter_map(|k| d.get(k).filter(|v| *v != ".").map(|v| (k.to_string(), V::S(v.into())))).collect())
+    }
+}
+
+// --------------------------------------------------------------- gnomADc
+
+struct GnomadC {
+    src: TabixSource<ScoreRec>,
+    keys: Vec<String>,
+}
+
+fn gnomadc(_: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let file = params.first().cloned().unwrap_or_default();
+    let mut src = TabixSource::open(&[file])?.no_expand();
+    src.user_params(&params_to_hash(&params)?);
+    let n = src.files[0].header.iter().rev().find(|l| l.starts_with('#')).map(|l| l[1..].split_whitespace().count()).unwrap_or(0);
+    let names: &[&str] = if n == 14 {
+        &["mean", "median_approx", "total_DP", "1x", "5x", "10x", "15x", "20x", "25x", "30x", "50x", "100x"]
+    } else {
+        &["mean", "median", "1x", "5x", "10x", "15x", "20x", "25x", "30x", "50x", "100x"]
+    };
+    Ok(Box::new(GnomadC { src, keys: names.iter().map(|k| format!("gnomAD_{k}_cov")).collect() }))
+}
+
+impl Plugin for GnomadC {
+    fn name(&self) -> &str {
+        "gnomADc"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        self.keys
+            .iter()
+            .map(|k| {
+                let n = k.trim_start_matches("gnomAD_").trim_end_matches("_cov");
+                let d = if n.ends_with('x') && n[..n.len() - 1].bytes().all(|b| b.is_ascii_digit()) {
+                    format!("Fraction of samples at {n} coverage")
+                } else {
+                    format!("{n} coverage")
+                };
+                (k.clone(), d)
+            })
+            .collect()
+    }
+    fn feature_types(&self) -> Vec<&'static str> {
+        vec!["Feature", "Intergenic"]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let chr = p.vf.chr.strip_prefix("chr").unwrap_or(&p.vf.chr).to_string();
+        let (s, mut e) = (p.vf.start, p.vf.end);
+        if s > e {
+            e = s;
+        }
+        let keys = self.keys.clone();
+        let parse = move |l: &str, _: &TabixFile| -> Option<ScoreRec> {
+            let v: Vec<&str> = l.split('\t').collect();
+            let result = keys.iter().enumerate().map(|(i, k)| (k.clone(), pv(col(&v, i + 2)))).collect();
+            Some(ScoreRec { result, ..Default::default() })
+        };
+        let data = match self.src.get_data(&chr, s, e, None, &parse) {
+            Ok(d) => d,
+            Err(e) => return Out::Die(e),
+        };
+        if data.is_empty() {
+            return Out::none();
+        }
+        let n = data.len() as f64;
+        let out = self
+            .keys
+            .iter()
+            .map(|k| {
+                let sum: f64 = data.iter().map(|d| d.result.iter().find(|(n, _)| n == k).map(|(_, v)| crate::perl::num(&v.join(""))).unwrap_or(0.0)).sum();
+                (k.clone(), V::S(format!("{:.4}", sum / n)))
+            })
+            .collect();
+        Out::Fields(out)
     }
 }

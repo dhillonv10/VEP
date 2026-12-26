@@ -249,4 +249,56 @@ with open(p, "w") as fh:
         fh.write("21\t%d\t.\t%s\t%s\t.\t.\t%s\n" % (pos, ref_at(pos), alt, info))
 bgzip_tabix(p, "-p", "vcf")
 
+# VARITY: chr pos ref alt p_vid aa_pos aa_ref aa_alt R ER R_LOO ER_LOO
+p = os.path.join(out, "varity.tsv")
+with open(p, "w") as fh:
+    fh.write("#chr\tnt_pos\tnt_ref\tnt_alt\tp_vid\taa_pos\taa_ref\taa_alt\tVARITY_R\tVARITY_ER\tVARITY_R_LOO\tVARITY_ER_LOO\n")
+    for pos, alt, tr, ra, aa, pp, csq in miss:
+        if rnd.random() < 0.15 or "-" in pp:
+            continue
+        fh.write("21\t%d\t%s\t%s\tP%05d\t%s\t%s\t%s\t%.4f\t%.4f\t%.4f\t%.4f\n" % (pos, ref_at(pos), alt, rnd.randint(0, 99999), pp, ra, aa, rnd.random(), rnd.random(), rnd.random(), rnd.random()))
+bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "2")
+
+# PrimateAI
+p = os.path.join(out, "PrimateAI_scores_v0.2_GRCh38_sorted.tsv")
+with open(p, "w") as fh:
+    fh.write("# PrimateAI scores (synthetic)\n#chr\tpos\tref\talt\trefAA\taltAA\tstrand_1pos\tucsc_gene\tExAC_coverage\tprimateDL_score\n")
+    for pos, alt in sorted(set((m[0], m[1]) for m in miss)):
+        if rnd.random() < 0.15:
+            continue
+        fh.write("chr21\t%d\t%s\t%s\tA\tV\t1\tuc001\t50\t%.6f\n" % (pos, ref_at(pos), alt, rnd.random()))
+bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "2")
+
+# dbscSNV: header without '#', skipped with -S 1; splice-region SNVs
+p = os.path.join(out, "dbscSNV1.1_GRCh38.txt")
+with open(p, "w") as fh:
+    fh.write("chr\thg38_pos\tref\talt\thg19_chr\tpos\tRefSeq?\tEnsembl?\tRefSeq_region\tRefSeq_gene\tEnsembl_region\tEnsembl_gene\tada_score\trf_score\n")
+    for pos, r, a in sites:
+        if len(r) != 1 or len(a) != 1 or rnd.random() < 0.3:
+            continue
+        ada = "." if rnd.random() < 0.1 else "%.6f" % rnd.random()
+        fh.write("21\t%d\t%s\t%s\t21\t%d\tY\tY\texonic\tG\texonic\tENSG1\t%s\t%.3f\n" % (pos, r, a, pos + 1000, ada, rnd.random()))
+bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "2", "-c", "c")
+
+# gnomAD coverage: 13 columns and the 14 column layout
+for name, extra in (("gnomad_cov.tsv", 0), ("gnomad_cov14.tsv", 1)):
+    p = os.path.join(out, name)
+    with open(p, "w") as fh:
+        if extra:
+            fh.write("#chrom\tpos\tmean\tmedian_approx\ttotal_DP\tover_1\tover_5\tover_10\tover_15\tover_20\tover_25\tover_30\tover_50\tover_100\n")
+        else:
+            fh.write("#chrom\tpos\tmean\tmedian\t1\t5\t10\t15\t20\t25\t30\t50\t100\n")
+        done = set()
+        for f in inp:
+            pos = int(f[1])
+            for q in range(pos - 2, pos + len(f[3]) + 2):
+                if q in done or rnd.random() < 0.2:
+                    continue
+                done.add(q)
+        for q in sorted(done):
+            vals = ["%.2f" % rnd.uniform(10, 40), str(rnd.randint(10, 40))] + (["%d" % rnd.randint(1000, 9999)] if extra else [])
+            vals += ["%.4f" % rnd.random() for _ in range(9)]
+            fh.write("21\t%d\t%s\n" % (q, "\t".join(vals)))
+    bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "2")
+
 print("plugin test data in", out)

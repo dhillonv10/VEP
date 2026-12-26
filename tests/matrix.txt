@@ -121,3 +121,10 @@ pl_eve             | mixed21.vcf | --no_stats --assembly GRCh38 --plugin EVE,fil
 pl_eve_tab         | mixed21.vcf | --no_stats --tab --assembly GRCh38 --plugin EVE,file=plugins/eve.vcf.gz,class_number=20
 pl_eve_json        | mixed21.vcf | --no_stats --json --assembly GRCh38 --plugin EVE,file=plugins/eve.vcf.gz,class_number=90
 pl_fathmm_missing  | mixed21.vcf | --no_stats --plugin FATHMM_MKL,plugins/nofile.txt.gz
+pl_varity          | mixed21.vcf | --no_stats --assembly GRCh37 --plugin VARITY,plugins/varity.tsv.gz
+pl_primateai       | mixed21.vcf | --no_stats --assembly GRCh38 --plugin PrimateAI,plugins/PrimateAI_scores_v0.2_GRCh38_sorted.tsv.gz
+pl_primateai_37    | mixed21.vcf | --no_stats --assembly GRCh37 --plugin PrimateAI,plugins/PrimateAI_scores_v0.2_GRCh38_sorted.tsv.gz
+pl_dbscsnv         | mixed21.vcf | --no_stats --assembly GRCh38 --plugin dbscSNV,plugins/dbscSNV1.1_GRCh38.txt.gz
+pl_dbscsnv_37      | mixed21.vcf | --no_stats --plugin dbscSNV,plugins/dbscSNV1.1_GRCh38.txt.gz,GRCh37
+pl_gnomadc         | mixed21.vcf | --no_stats --plugin gnomADc,plugins/gnomad_cov.tsv.gz
+pl_gnomadc14       | mixed21.vcf | --no_stats --tab --plugin gnomADc,plugins/gnomad_cov14.tsv.gz
