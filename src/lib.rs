@@ -3,6 +3,7 @@
 pub mod annotation;
 pub mod cache;
 pub mod dbcore;
+pub mod dbinput;
 pub mod dbmode;
 pub mod bgzf;
 pub mod bigwig;

@@ -1278,6 +1278,13 @@ impl Runner {
             parser.id_db = Some(crate::vcf::IdDb::new(self.oc.plugins.plugins.iter().find_map(|p| p.id_db())));
         } else if let Some(f) = db_format.filter(|_| self.cfg.on("offline")) {
             return Err(format!("ERROR: Cannot use {f} format in offline mode"));
+        } else if db_format.is_some() {
+            // the parser's database: the annotation one, or (with --cache)
+            // a connection made for it as Perl's registry does
+            parser.db = match self.cache.as_ref().and_then(|c| c.dir.db.clone()) {
+                Some(d) => Some(d),
+                None => Some(Arc::new(crate::dbmode::DbMode::connect(&self.cfg)?)),
+            };
         }
         self.oc = OutCfg::new(&self.cfg, self.oc.custom_headers.clone(), self.oc.plugins.clone(), format == Format::Vcf);
 

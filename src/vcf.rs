@@ -287,6 +287,8 @@ pub struct InputParser {
     next_record_id: usize,
     /// ID input through the LocalID plugin's SQLite file
     pub id_db: Option<IdDb>,
+    /// ID, SPDI, HGVS and CAid input: the Ensembl databases
+    pub db: Option<std::sync::Arc<crate::dbmode::DbMode>>,
 }
 
 /// LocalID's redefinition of Parser::ID: its file (None when the plugin
@@ -330,6 +332,7 @@ impl InputParser {
             minimal: cfg.on("minimal"),
             next_record_id: 0,
             id_db: None,
+            db: None,
         }
     }
 
@@ -360,6 +363,8 @@ impl InputParser {
             Format::Ensembl => self.parse_ensembl(line),
             Format::Region => self.parse_region(line),
             Format::Id if self.id_db.is_some() => self.parse_local_id(line, w)?,
+            Format::Id if self.db.is_some() => self.parse_db_id(line, w)?,
+            Format::Spdi if self.db.is_some() => self.parse_spdi(line, w),
             _ => vec![],
         };
         for v in out.iter_mut() {
@@ -433,6 +438,39 @@ impl InputParser {
             return Ok(vec![]);
         }
         Ok(post_process(vfs, self.minimal))
+    }
+
+    /// Parser::ID
+    fn parse_db_id(&mut self, line: &str, w: &mut Warn) -> Result<Vec<Vf>, String> {
+        let id: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+        let db = self.db.clone().expect("db");
+        match db.lookup_id(&id)? {
+            crate::dbmode::IdLookup::Found(vfs) => Ok(post_process(vfs, self.minimal)),
+            crate::dbmode::IdLookup::NoVariant => {
+                w.msgs.push(format!("WARNING: No variant found with ID '{id}'"));
+                Ok(vec![])
+            }
+            crate::dbmode::IdLookup::NoMappings => {
+                w.msgs.push(format!("WARNING: No mappings found for variant '{id}'"));
+                Ok(vec![])
+            }
+        }
+    }
+
+    /// Parser::SPDI
+    fn parse_spdi(&mut self, line: &str, w: &mut Warn) -> Vec<Vf> {
+        let spdi: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+        let db = self.db.clone().expect("db");
+        match crate::dbinput::spdi(&db, &spdi) {
+            Ok(vf) => post_process(vec![vf], self.minimal),
+            Err(msg) => {
+                w.msgs.push(format!(
+                    "WARNING: Unable to parse SPDI notation '{spdi}'\n{}",
+                    crate::dbinput::exception(&msg, &["Bio::EnsEMBL::Variation::DBSQL::VariationFeatureAdaptor::fetch_by_spdi_notation"])
+                ));
+                vec![]
+            }
+        }
     }
 
     fn parse_region(&mut self, line: &str) -> Vec<Vf> {

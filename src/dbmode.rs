@@ -500,3 +500,95 @@ impl DbMode {
 pub fn var_cols() -> Vec<String> {
     VAR_COLS.iter().map(|s| s.to_string()).collect()
 }
+
+/// What an input ID resolves to (Parser::ID).
+pub enum IdLookup {
+    Found(Vec<crate::variant::Vf>),
+    /// no variant or structural variant of that name
+    NoVariant,
+    /// a variant without locations
+    NoMappings,
+}
+
+impl DbMode {
+    /// The name of a sequence region of the variation database, as the
+    /// core names it.
+    fn sr_name(&self, id: i64) -> Option<String> {
+        self.core.region_by_id(id).map(|r| r.name.clone()).or_else(|| self.var_sr_names.get(&id).cloned())
+    }
+
+    /// VariationAdaptor::fetch_by_name (failed variants included), then
+    /// get_all_VariationFeatures; StructuralVariationAdaptor otherwise.
+    pub fn lookup_id(&self, id: &str) -> Result<IdLookup, String> {
+        let Some(v) = self.var.clone() else { return Ok(IdLookup::NoVariant) };
+        let one = |sql: &str, p: Val| -> Result<Option<i64>, String> { Ok(v.query(sql, &[p])?.first().and_then(|r| r[0].int())) };
+        let mut vid = one("SELECT variation_id FROM variation WHERE name = ?", Val::Text(id.into()))?;
+        if vid.is_none() {
+            vid = one("SELECT vs.variation_id FROM variation_synonym vs JOIN source s ON s.source_id = vs.source_id WHERE vs.name = ? LIMIT 1", Val::Text(id.into()))?;
+        }
+        if vid.is_none() {
+            if let Some(ss) = id.strip_prefix("ss").filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())) {
+                vid = one("SELECT variation_id FROM allele WHERE subsnp_id = ? LIMIT 1", Val::Int(ss.parse().unwrap_or(0))).unwrap_or(None);
+            }
+        }
+        if let Some(vid) = vid {
+            let rows = v.query(
+                &format!(
+                    "SELECT vf.seq_region_id, vf.seq_region_start, vf.seq_region_end, vf.seq_region_strand, vf.allele_string \
+                     FROM variation_feature vf JOIN source s ON vf.source_id = s.source_id WHERE vf.variation_id = ?{}",
+                    v.natural_order("vf")
+                ),
+                &[Val::Int(vid)],
+            )?;
+            let mut out = Vec::new();
+            for r in rows {
+                let Some(chr) = self.sr_name(i(&r[0])) else { continue };
+                out.push(crate::variant::Vf {
+                    chr,
+                    start: i(&r[1]),
+                    end: i(&r[2]),
+                    strand: i(&r[3]),
+                    allele_string: r[4].text().unwrap_or_default(),
+                    variation_name: Some(id.to_string()),
+                    line: Some(vec![id.to_string()]),
+                    ..Default::default()
+                });
+            }
+            return Ok(if out.is_empty() { IdLookup::NoMappings } else { IdLookup::Found(out) });
+        }
+        // StructuralVariationAdaptor::fetch_by_name
+        let svid = one("SELECT structural_variation_id FROM structural_variation WHERE variation_name = ?", Val::Text(id.into())).unwrap_or(None);
+        let Some(svid) = svid else { return Ok(IdLookup::NoVariant) };
+        let rows = v.query(
+            &format!(
+                "SELECT svf.seq_region_id, svf.seq_region_start, svf.seq_region_end, svf.seq_region_strand, svf.outer_start, svf.inner_start, svf.inner_end, svf.outer_end, a.value \
+                 FROM structural_variation_feature svf LEFT JOIN attrib a ON a.attrib_id = svf.class_attrib_id WHERE svf.structural_variation_id = ?{}",
+                v.natural_order("svf")
+            ),
+            &[Val::Int(svid)],
+        )?;
+        let mut out = Vec::new();
+        for r in rows {
+            let Some(chr) = self.sr_name(i(&r[0])) else { continue };
+            let opt = |k: usize| r[k].int();
+            out.push(crate::variant::Vf {
+                chr,
+                start: i(&r[1]),
+                end: i(&r[2]),
+                strand: i(&r[3]),
+                variation_name: Some(id.to_string()),
+                line: Some(vec![id.to_string()]),
+                sv: Some(crate::variant::SvInfo {
+                    class_so_term: r[8].text().unwrap_or_default(),
+                    outer_start: opt(4),
+                    inner_start: opt(5),
+                    inner_end: opt(6),
+                    outer_end: opt(7),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+        }
+        Ok(if out.is_empty() { IdLookup::NoMappings } else { IdLookup::Found(out) })
+    }
+}

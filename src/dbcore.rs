@@ -164,6 +164,11 @@ impl Core {
         self.top.values().map(|r| (r.name.clone(), r.length)).collect()
     }
 
+    /// A top-level region by seq_region_id.
+    pub fn region_by_id(&self, id: i64) -> Option<&SeqRegion> {
+        self.top.values().find(|r| r.id == id)
+    }
+
     /// A top-level region by name or synonym.
     pub fn region(&self, name: &str) -> Option<&SeqRegion> {
         self.top.get(name).or_else(|| self.synonyms.get(name).and_then(|n| self.top.get(n)))

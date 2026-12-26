@@ -510,3 +510,11 @@ db_stats           | yeast/db1k.vcf | --stats_text --stats_file STATSFILE --ever
 db_pick            | yeast/db1k.vcf | --no_stats --everything --pick --minimal | ydbl
 db_regions_out     | yeast/db1k.vcf | --no_stats --check_existing --exclude_null_alleles --no_check_alleles | ydbl
 yeast_stats_every  | yeast/db1k.vcf | --stats_text --stats_file STATSFILE --everything | yeast
+db_id_input        | yeast/ids.txt | --no_stats --format id --symbol --check_existing | ydb
+db_id_local        | yeast/ids.txt | --no_stats --format id --everything | ydbl
+db_id_vcf          | yeast/ids.txt | --no_stats --format id --vcf --check_existing | ydbl
+db_id_cache        | yeast/ids.txt | --no_stats --format id --check_existing --hgvs | yeast_online
+db_spdi            | yeast/spdi.txt | --no_stats --format spdi --symbol --hgvs --check_existing | ydb
+db_spdi_local      | yeast/spdi.txt | --no_stats --format spdi --everything --vcf | ydbl
+db_spdi_cache      | yeast/spdi.txt | --no_stats --format spdi --hgvs | yeast_online
+db_spdi_guess      | yeast/spdi.txt | --no_stats --symbol | ydbl

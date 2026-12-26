@@ -42,11 +42,22 @@ UTR_RE = re.compile(r"\b(5UTR_annotation=)([^;\t|]+)")
 # queries for one translation in a single run; vep-rs uses a fixed order.
 DOMAINS_RE = re.compile(r"\b(DOMAINS=)([^;\t]+)")
 SORT_DOMAINS = False
+# a protein domain: SOURCE:ID
+DOMAIN_ITEM = re.compile(r"^[A-Za-z][\w\-().]*:[^&:]+$")
 
 
 def set_norm(line):
     if SORT_DOMAINS:
         line = DOMAINS_RE.sub(lambda m: m.group(1) + ",".join(sorted(m.group(2).split(","))), line)
+        # VCF CSQ: the &-joined DOMAINS field of each consequence
+        if not line.startswith("#") and "CSQ=" in line:
+            def dom(m):
+                def entry(e):
+                    fs = e.split("|")
+                    fs = ["&".join(sorted(f.split("&"))) if "&" in f and all(DOMAIN_ITEM.match(x) for x in f.split("&")) else f for f in fs]
+                    return "|".join(fs)
+                return m.group(1) + ",".join(entry(e) for e in m.group(2).split(","))
+            line = re.sub(r"(CSQ=)([^;\t]+)", dom, line)
     def f(m):
         sep = SET_SEPS[m.group(1)]
         return m.group(1) + "=" + sep.join(sorted(m.group(2).split(sep)))
