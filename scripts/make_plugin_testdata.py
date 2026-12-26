@@ -301,4 +301,54 @@ for name, extra in (("gnomad_cov.tsv", 0), ("gnomad_cov14.tsv", 1)):
             fh.write("21\t%d\t%s\n" % (q, "\t".join(vals)))
     bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "2")
 
+# ------------------------------------------------- gene level score files
+import gzip
+genes, trs = {}, []
+for l in gzip.open(os.path.join(td, "chr21.sorted.gff3.gz"), "rt"):
+    if l.startswith("#"):
+        continue
+    f = l.rstrip("\n").split("\t")
+    if len(f) < 9:
+        continue
+    a = dict(kv.split("=", 1) for kv in f[8].split(";") if "=" in kv)
+    if a.get("ID", "").startswith("gene:"):
+        genes[a["ID"][5:]] = (a.get("Name"), int(f[3]), int(f[4]))
+    elif a.get("ID", "").startswith("transcript:") and a.get("Parent", "").startswith("gene:"):
+        trs.append((a["ID"][11:], a["Parent"][5:], int(f[3]), int(f[4])))
+names = sorted(set(n for n, _, _ in genes.values() if n))
+
+with open(os.path.join(out, "pLI_values.txt"), "w") as fh:
+    fh.write("gene\tpLI\n")
+    for n in names:
+        if rnd.random() < 0.8:
+            fh.write("%s\t%s\n" % (n.upper() if rnd.random() < 0.5 else n, rnd.choice(["%.6f" % rnd.random(), "1", "0", "NA", "%.3e" % (rnd.random() / 1e4)])))
+with open(os.path.join(out, "pLI_transcript.txt"), "w") as fh:
+    fh.write("transcript\tpLI\n")
+    for t, g, s0, e0 in trs:
+        if rnd.random() < 0.8:
+            fh.write("%s\t%.5f\n" % (t, rnd.random()))
+with open(os.path.join(out, "LoFtool_scores.txt"), "w") as fh:
+    fh.write("Gene\tLoFtool_percentile\n")
+    for n in names:
+        if rnd.random() < 0.8:
+            fh.write("%s\t%s\n" % (n, rnd.choice(["%.10f" % rnd.random(), "%.3e" % (rnd.random() / 1e5), "0.5", "1"])))
+
+# LOEUF (gnomAD v4 constraint layout: gene gene_id transcript ... lof.oe_ci.upper at 22)
+p = os.path.join(out, "loeuf.tsv")
+with open(p, "w") as fh:
+    cols = ["gene", "gene_id", "transcript"] + ["c%d" % i for i in range(3, 22)] + ["lof.oe_ci.upper", "chromosome", "start", "end"]
+    fh.write("#" + "\t".join(cols) + "\n")
+    rows = []
+    for t, g, s0, e0 in trs:
+        if rnd.random() < 0.3:
+            continue
+        v = ["x"] * len(cols)
+        v[0], v[1], v[2] = (genes.get(g, ("",))[0] or "NA"), g, t
+        v[22] = rnd.choice(["%.3f" % rnd.uniform(0.1, 2), "NA", "%.3f" % rnd.uniform(0.1, 2)])
+        v[23], v[24], v[25] = "21", str(s0), str(e0)
+        rows.append((s0, e0, v))
+    for s0, e0, v in sorted(rows, key=lambda r: (r[0], r[1])):
+        fh.write("\t".join(v) + "\n")
+bgzip_tabix(p, "-s", "24", "-b", "25", "-e", "26")
+
 print("plugin test data in", out)

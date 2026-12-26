@@ -109,3 +109,36 @@ pub fn fmt_num(f: f64) -> String {
         if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
     }
 }
+
+/// C's `%.<p>g` (as Perl's sprintf).
+pub fn sprintf_g(f: f64, p: usize) -> String {
+    if f.is_nan() {
+        return "NaN".into();
+    }
+    if f.is_infinite() {
+        return if f > 0.0 { "Inf".into() } else { "-Inf".into() };
+    }
+    let p = p.max(1);
+    if f == 0.0 {
+        return if f.is_sign_negative() { "-0".into() } else { "0".into() };
+    }
+    let s = format!("{:.*e}", p - 1, f);
+    let (m, ex) = s.split_once('e').unwrap();
+    let x: i32 = ex.parse().unwrap();
+    let strip = |s: &str| if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s.to_string() };
+    if x < -4 || x >= p as i32 {
+        format!("{}e{}{:02}", strip(m), if x < 0 { '-' } else { '+' }, x.abs())
+    } else {
+        strip(&format!("{:.*}", (p as i32 - 1 - x).max(0) as usize, f))
+    }
+}
+
+/// C's `%.<p>f`.
+pub fn sprintf_f(f: f64, p: usize) -> String {
+    format!("{:.*}", p, f)
+}
+
+/// Perl's looks_like_number (Scalar::Util).
+pub fn looks_like_number(s: &str) -> bool {
+    crate::json::looks_like_number(s)
+}

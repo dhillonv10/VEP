@@ -128,3 +128,7 @@ pl_dbscsnv         | mixed21.vcf | --no_stats --assembly GRCh38 --plugin dbscSNV
 pl_dbscsnv_37      | mixed21.vcf | --no_stats --plugin dbscSNV,plugins/dbscSNV1.1_GRCh38.txt.gz,GRCh37
 pl_gnomadc         | mixed21.vcf | --no_stats --plugin gnomADc,plugins/gnomad_cov.tsv.gz
 pl_gnomadc14       | mixed21.vcf | --no_stats --tab --plugin gnomADc,plugins/gnomad_cov14.tsv.gz
+pl_genes           | mixed21.vcf | --no_stats --plugin pLI,plugins/pLI_values.txt --plugin LoFtool,plugins/LoFtool_scores.txt --plugin LOEUF,file=plugins/loeuf.tsv.gz,match_by=gene
+pl_genes_tr        | mixed21.vcf | --no_stats --plugin pLI,plugins/pLI_transcript.txt,transcript --plugin LOEUF,file=plugins/loeuf.tsv.gz,match_by=transcript
+pl_pli_gene_opt    | mixed21.vcf | --no_stats --plugin pLI,plugins/pLI_values.txt,gene
+pl_loeuf_nomatch   | mixed21.vcf | --no_stats --plugin LOEUF,file=plugins/loeuf.tsv.gz

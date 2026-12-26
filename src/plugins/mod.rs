@@ -9,6 +9,7 @@ use crate::of::{Ann, ChromCtx, Hash, OutCfg, V};
 use crate::transcript::Transcript;
 use crate::variant::Vf;
 
+mod genes;
 mod scores;
 mod simple;
 pub mod tabixdata;
@@ -176,6 +177,7 @@ type Ctor = fn(&Config, Vec<String>) -> Result<Box<dyn Plugin>, String>;
 fn registry() -> Vec<(&'static str, Ctor)> {
     let mut r = simple::registry();
     r.extend(scores::registry());
+    r.extend(genes::registry());
     r
 }
 
