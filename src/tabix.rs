@@ -24,6 +24,8 @@ struct RefIdx {
     bins: HashMap<u32, Vec<(u64, u64)>>,
     /// TBI linear index (16 kb windows)
     linear: Vec<u64>,
+    /// CSI per-bin smallest virtual offset
+    loff: HashMap<u32, u64>,
 }
 
 #[derive(Debug)]
@@ -104,7 +106,8 @@ impl Index {
             for _ in 0..n_bin {
                 let bin = rd_u32(b, &mut p)?;
                 if is_csi {
-                    let _loffset = rd_u64(b, &mut p)?;
+                    let lo = rd_u64(b, &mut p)?;
+                    r.loff.insert(bin, lo);
                 }
                 let n_chunk = rd_i32(b, &mut p)?;
                 let mut chunks = Vec::with_capacity(n_chunk.max(0) as usize);
@@ -151,6 +154,17 @@ impl Index {
         let min_off = if !self.is_csi && !r.linear.is_empty() {
             let i = ((beg >> 14) as usize).min(r.linear.len() - 1);
             r.linear[i]
+        } else if self.is_csi {
+            // htslib: the loffset of the deepest existing bin holding beg
+            let first = ((1u64 << (3 * self.depth)) - 1) / 7;
+            let mut bin = (first + ((beg as u64) >> self.min_shift)) as u32;
+            loop {
+                if r.bins.contains_key(&bin) || bin == 0 {
+                    break;
+                }
+                bin = (bin - 1) >> 3;
+            }
+            r.loff.get(&bin).copied().unwrap_or(0)
         } else {
             0
         };
@@ -176,8 +190,13 @@ pub struct Tabix {
     pub path: PathBuf,
     file: File,
     pub idx: Index,
-    /// last decompressed block: (compressed offset, data, compressed size)
-    block: Option<(u64, Vec<u8>, u64)>,
+    /// current decompressed block: (compressed offset, data, compressed size)
+    block: Option<(u64, std::sync::Arc<Vec<u8>>, u64)>,
+    /// recently decompressed blocks, by compressed offset
+    recent: HashMap<u64, (std::sync::Arc<Vec<u8>>, u64)>,
+    recent_order: std::collections::VecDeque<u64>,
+    /// records of the last query's chunks: (tid, chunks, [(beg, end, line)])
+    last: Option<(usize, Vec<(u64, u64)>, Vec<(i64, i64, String)>)>,
 }
 
 impl Tabix {
@@ -194,7 +213,7 @@ impl Tabix {
         };
         let idx = Index::read(&ip)?;
         let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(Tabix { path: path.to_path_buf(), file, idx, block: None })
+        Ok(Tabix { path: path.to_path_buf(), file, idx, block: None, recent: HashMap::new(), recent_order: Default::default(), last: None })
     }
 
     /// The index's comment character and number of skipped header lines.
@@ -210,11 +229,15 @@ impl Tabix {
         if matches!(&self.block, Some((o, _, _)) if *o == coff) {
             return Ok(());
         }
+        if let Some((d, c)) = self.recent.get(&coff) {
+            self.block = Some((coff, d.clone(), *c));
+            return Ok(());
+        }
         let err = |e: std::io::Error| format!("{}: {e}", self.path.display());
         self.file.seek(SeekFrom::Start(coff)).map_err(err)?;
         let mut hdr = [0u8; 18];
         if self.file.read_exact(&mut hdr).is_err() {
-            self.block = Some((coff, vec![], 0));
+            self.block = Some((coff, Default::default(), 0));
             return Ok(());
         }
         if hdr[0] != 31 || hdr[1] != 139 {
@@ -230,6 +253,15 @@ impl Tabix {
         let mut out = Vec::with_capacity(isize);
         let mut d = Decompress::new(false);
         d.decompress_vec(cdata, &mut out, FlushDecompress::Finish).map_err(|e| format!("{}: {e}", self.path.display()))?;
+        let out = std::sync::Arc::new(out);
+        const KEEP: usize = 128;
+        if self.recent_order.len() >= KEEP {
+            if let Some(old) = self.recent_order.pop_front() {
+                self.recent.remove(&old);
+            }
+        }
+        self.recent.insert(coff, (out.clone(), bsize as u64));
+        self.recent_order.push_back(coff);
         self.block = Some((coff, out, bsize as u64));
         Ok(())
     }
@@ -244,7 +276,7 @@ impl Tabix {
             self.load_block(coff)?;
             let (data, csize) = {
                 let b = self.block.as_ref().unwrap();
-                (&b.1, b.2)
+                (b.1.clone(), b.2)
             };
             if csize == 0 || data.is_empty() && csize <= 28 {
                 break;
@@ -287,7 +319,8 @@ impl Tabix {
     /// The 0-based half-open interval htslib's tbx_parse1 gives a record.
     pub fn record_interval(&self, line: &str) -> Option<(String, i64, i64)> {
         let c = &self.idx.conf;
-        let fields: Vec<&str> = line.split('\t').collect();
+        let need = if c.preset & 0xffff == 2 { 8 } else { c.col_seq.max(c.col_beg).max(c.col_end).max(1) as usize };
+        let fields: Vec<&str> = line.splitn(need + 1, '\t').collect();
         let chr = fields.get((c.col_seq - 1) as usize)?.to_string();
         let raw_beg: i64 = fields.get((c.col_beg - 1) as usize)?.trim().parse().ok()?;
         let ucsc = c.preset & 0x10000 != 0;
@@ -331,22 +364,29 @@ impl Tabix {
         let Some(&tid) = self.idx.name_ix.get(chr) else { return Ok(vec![]) };
         let qbeg = (beg - 1).max(0);
         let qend = end.max(qbeg + 1).min(1 << 31);
-        let mut lines = Vec::new();
-        for (a, b) in self.idx.chunks(tid, qbeg, qend) {
-            self.read_chunk(a, b, &mut lines)?;
-        }
-        let meta = self.idx.conf.meta;
-        let mut out = Vec::new();
-        for l in lines {
-            if l.as_bytes().first() == Some(&meta) || l.is_empty() {
-                continue;
+        let chunks = self.idx.chunks(tid, qbeg, qend);
+        // nearby queries usually read the same chunks: keep the parsed records
+        let hit = matches!(&self.last, Some((t, c, _)) if *t == tid && *c == chunks);
+        if !hit {
+            let mut lines = Vec::new();
+            for &(a, b) in &chunks {
+                self.read_chunk(a, b, &mut lines)?;
             }
-            if let Some((c, b, e)) = self.record_interval(&l) {
-                if c == chr && b < qend && e > qbeg {
-                    out.push(l);
+            let meta = self.idx.conf.meta;
+            let mut recs = Vec::with_capacity(lines.len());
+            for l in lines {
+                if l.as_bytes().first() == Some(&meta) || l.is_empty() {
+                    continue;
+                }
+                if let Some((c, b, e)) = self.record_interval(&l) {
+                    if c == chr {
+                        recs.push((b, e, l));
+                    }
                 }
             }
+            self.last = Some((tid, chunks, recs));
         }
-        Ok(out)
+        let recs = &self.last.as_ref().unwrap().2;
+        Ok(recs.iter().filter(|(b, e, _)| *b < qend && *e > qbeg).map(|(_, _, l)| l.clone()).collect())
     }
 }

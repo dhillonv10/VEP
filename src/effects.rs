@@ -1022,8 +1022,47 @@ impl<'a> Tva<'a> {
         })
     }
 
+    /// within_mature_miRNA: the miRNA attribute's cDNA range mapped to the
+    /// genome overlaps the variant.
+    fn within_mature_mirna(&self) -> bool {
+        let tr = self.tr;
+        if tr.biotype != "miRNA" || !self.pre.within_feature {
+            return false;
+        }
+        let Some(ci) = tr.cache.as_ref() else { return false };
+        let (vs, ve) = match self.unshifted_vs {
+            Some(u) => (u, u + (self.ve - self.vs)),
+            None => (self.vs, self.ve),
+        };
+        for (k, v) in &ci.attribs {
+            if k != "miRNA" {
+                continue;
+            }
+            let Some(caps) = regex_lite_range(v) else { continue };
+            let (cs, ce) = caps;
+            for ex in &tr.exons {
+                let (a, b) = (cs.max(ex.cdna_start), ce.min(ex.cdna_end));
+                if a > b {
+                    continue;
+                }
+                let (gs, ge) = if tr.strand == 1 {
+                    (ex.start + (a - ex.cdna_start), ex.start + (b - ex.cdna_start))
+                } else {
+                    (ex.end - (b - ex.cdna_start), ex.end - (a - ex.cdna_start))
+                };
+                if overlap(vs, ve, gs, ge) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     fn overlaps_start_codon(&self) -> bool {
         let Some(c) = &self.tr.coding else { return false };
+        if self.tr.cache.as_ref().is_some_and(|ci| ci.attribs.iter().any(|(k, _)| k == "cds_start_NF")) {
+            return false;
+        }
         if let Some((us, ue)) = self.unshifted_cdna {
             let (s, e) = (us.unwrap_or(0) + self.inv_shift, ue.unwrap_or(0) + self.inv_shift);
             return s != 0 && e != 0 && overlap(s, e, c.cdna_coding_start, c.cdna_coding_start + 2);
@@ -1313,7 +1352,7 @@ impl<'a> Tva<'a> {
         match c {
             TranscriptAblation => self.pre.complete_overlap && self.deletion_allele(),
             TranscriptAmplification => self.pre.complete_overlap && self.tandem_repeat(),
-            MatureMirna => false,
+            MatureMirna => self.within_mature_mirna(),
             SpliceAcceptor => self.acceptor(),
             SpliceDonor => self.donor(),
             StopGained => self.stop_gained(),
@@ -2218,4 +2257,29 @@ pub fn clip_alleles(mut n: Notation, protein: bool) -> Notation {
 #[allow(dead_code)]
 pub fn codon_translate(id: u8, c: &str) -> char {
     translate_codon(id, c.as_bytes()) as char
+}
+
+/// The first `(\d+)-(\d+)` in a string.
+fn regex_lite_range(v: &str) -> Option<(i64, i64)> {
+    let b = v.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_digit() {
+            let s = i;
+            while i < b.len() && b[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i < b.len() && b[i] == b'-' && i + 1 < b.len() && b[i + 1].is_ascii_digit() {
+                let m = i + 1;
+                let mut j = m;
+                while j < b.len() && b[j].is_ascii_digit() {
+                    j += 1;
+                }
+                return Some((v[s..i].parse().ok()?, v[m..j].parse().ok()?));
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
 }

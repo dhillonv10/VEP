@@ -23,6 +23,7 @@ const MAX_NOT_ORDERED_VARIANTS_DISTANCE: i64 = 100;
 pub struct ChromData {
     pub index: ChromIndex,
     pub seqs: Vec<OnceLock<Arc<TrSeqs>>>,
+    pub regs: crate::regfeat::RegIndex,
 }
 
 /// One annotation source as reported in headers (custom_info).
@@ -388,6 +389,9 @@ struct CacheState {
     dir: crate::cache::CacheDir,
     /// chromosome -> region index -> transcripts (file order)
     loaded: HashMap<String, std::collections::BTreeMap<i64, Vec<Transcript>>>,
+    /// chromosome -> region index -> regulatory features (--regulatory)
+    reg_loaded: HashMap<String, std::collections::BTreeMap<i64, Vec<crate::regfeat::RegFeature>>>,
+    regulatory: bool,
     /// loaded regions, least recently used first
     lru: std::collections::VecDeque<(String, i64)>,
     max_regions: usize,
@@ -409,9 +413,24 @@ impl CacheState {
         } else {
             "ensembl"
         };
+        let regulatory = cfg.on("regulatory") && dir.info.get("regulatory").is_some_and(|v| crate::perl::truthy(Some(v)));
+        if regulatory {
+            // AnnotationType::RegFeat::check_cell_types
+            let avail: Vec<&str> = dir.info.get("cell_types").map(|s| s.split(',').collect()).unwrap_or_default();
+            for ct in cfg.list("cell_type") {
+                if !avail.contains(&ct.as_str()) {
+                    return Err(format!(
+                        "ERROR: Cell type \"{ct}\" unavailable; available cell types are:\n{}\n",
+                        avail.join(",")
+                    ));
+                }
+            }
+        }
         Ok(CacheState {
             dir,
             loaded: HashMap::new(),
+            reg_loaded: HashMap::new(),
+            regulatory,
             lru: Default::default(),
             max_regions: 24,
             filter,
@@ -663,7 +682,7 @@ impl Runner {
             .map(|(k, v)| {
                 let index = ChromIndex::new(v);
                 let n = index.transcripts.len();
-                (k, ChromData { index, seqs: (0..n).map(|_| OnceLock::new()).collect() })
+                (k, ChromData { index, seqs: (0..n).map(|_| OnceLock::new()).collect(), regs: Default::default() })
             })
             .collect();
         let genome = match cfg.s("fasta") {
@@ -780,6 +799,10 @@ impl Runner {
                     let trs = cache.dir.load_region(chr, r)?;
                     let trs = cache.filter(trs)?;
                     cache.loaded.entry(chr.clone()).or_default().insert(r, trs);
+                    if cache.regulatory {
+                        let regs = crate::regfeat::load_reg_file(&cache.dir.reg_file(chr, r))?;
+                        cache.reg_loaded.entry(chr.clone()).or_default().insert(r, regs);
+                    }
                     changed.insert(chr.clone());
                 }
             }
@@ -787,6 +810,9 @@ impl Runner {
         let keep = cache.max_regions.max(want.values().map(|v| v.len()).sum());
         while cache.lru.len() > keep {
             let (c, r) = cache.lru.pop_front().unwrap();
+            if let Some(m) = cache.reg_loaded.get_mut(&c) {
+                m.remove(&r);
+            }
             if let Some(m) = cache.loaded.get_mut(&c) {
                 m.remove(&r);
                 changed.insert(c);
@@ -797,7 +823,10 @@ impl Runner {
             let trs = merge_features(regs.map(|m| m.values().flatten().cloned().collect()).unwrap_or_default());
             let index = ChromIndex::new(trs);
             let n = index.transcripts.len();
-            self.chroms.insert(chr, ChromData { index, seqs: (0..n).map(|_| OnceLock::new()).collect() });
+            let regs = crate::regfeat::RegIndex::new(crate::regfeat::merge(
+                cache.reg_loaded.get(&chr).map(|m| m.values().flatten().cloned().collect::<Vec<_>>()).unwrap_or_default(),
+            ));
+            self.chroms.insert(chr, ChromData { index, seqs: (0..n).map(|_| OnceLock::new()).collect(), regs });
         }
         Ok(())
     }
@@ -1415,6 +1444,7 @@ impl Runner {
                 seq: &[],
                 vep_compat: self.oc.vep_compat,
                 vis: vis.get(mk),
+                regs: None,
                 mates: vec![],
             };
             let mut need: Vec<usize> = Vec::new();
@@ -1445,7 +1475,7 @@ impl Runner {
             .iter()
             .map(|mk| {
                 let cd = &self.chroms[mk];
-                ChromCtx { chr: mk.clone(), index: &cd.index, seqs: &cd.seqs, seq: &[], vep_compat: self.oc.vep_compat, vis: vis.get(mk), mates: vec![] }
+                ChromCtx { chr: mk.clone(), index: &cd.index, seqs: &cd.seqs, seq: &[], vep_compat: self.oc.vep_compat, vis: vis.get(mk), regs: None, mates: vec![] }
             })
             .collect();
         let ctx = cd.map(|cd| ChromCtx {
@@ -1455,6 +1485,7 @@ impl Runner {
             seq: seq_ref,
             vep_compat: self.oc.vep_compat,
             vis: key.as_ref().and_then(|k| vis.get(k)),
+            regs: Some(&cd.regs),
             mates,
         });
         let oc = &self.oc;

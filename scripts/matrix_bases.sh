@@ -9,6 +9,10 @@ base_args() {
       echo "--cache --offline --dir_cache yeast --species saccharomyces_cerevisiae --fasta yeast/genome.fa" ;;
     yeast_nofa)
       echo "--cache --offline --dir_cache yeast --species saccharomyces_cerevisiae" ;;
+    h21)
+      echo "--cache --offline --dir_cache hcache --fasta chr21.fa" ;;
+    h21_nofa)
+      echo "--cache --offline --dir_cache hcache" ;;
     *) echo "unknown matrix base $1" >&2; return 1 ;;
   esac
 }

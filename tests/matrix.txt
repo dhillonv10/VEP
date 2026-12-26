@@ -132,3 +132,24 @@ pl_genes           | mixed21.vcf | --no_stats --plugin pLI,plugins/pLI_values.tx
 pl_genes_tr        | mixed21.vcf | --no_stats --plugin pLI,plugins/pLI_transcript.txt,transcript --plugin LOEUF,file=plugins/loeuf.tsv.gz,match_by=transcript
 pl_pli_gene_opt    | mixed21.vcf | --no_stats --plugin pLI,plugins/pLI_values.txt,gene
 pl_loeuf_nomatch   | mixed21.vcf | --no_stats --plugin LOEUF,file=plugins/loeuf.tsv.gz
+h_default          | mixed21.vcf | --no_stats | h21
+h_nofa             | mixed21.vcf | --no_stats | h21_nofa
+h_everything       | mixed21.vcf | --no_stats --everything | h21
+h_clinvar_every    | clinvar21.vcf | --no_stats --everything | h21
+h_every_json       | mixed21.vcf | --no_stats --everything --json | h21
+h_every_vcf        | clinvar21.vcf | --no_stats --everything --vcf | h21
+h_every_tab        | mixed21.vcf | --no_stats --everything --tab | h21
+h_cell_type        | mixed21.vcf | --no_stats --regulatory --cell_type 'lung,K562_(f,_53_y),BJ_(m),HeLa-S3_(f,_31_y)' | h21
+h_flags            | clinvar21.vcf | --no_stats --symbol --canonical --mane --tsl --appris --biotype --ccds --uniprot --protein --domains --numbers --xref_refseq --variant_class --gene_phenotype --mirna --total_length --allele_number | h21
+h_freq             | clinvar21.vcf | --no_stats --check_existing --af --max_af --af_1kg --af_gnomade --af_gnomadg --pubmed --var_synonyms --clin_sig_allele 0 | h21
+h_filter_common    | clinvar21.vcf | --no_stats --filter_common --coding_only | h21
+h_check_freq       | clinvar21.vcf | --no_stats --check_frequency --freq_pop gnomADg_NFE --freq_freq 0.01 --freq_gt_lt lt --freq_filter include | h21
+h_pick             | clinvar21.vcf | --no_stats --pick --pick_order mane_select,canonical,appris,tsl,biotype,ccds,rank,length --symbol | h21
+h_sift_pp          | clinvar21.vcf | --no_stats --sift b --polyphen b --humdiv | h21
+h_hgvs             | mixed21.vcf | --no_stats --hgvs --hgvsg --spdi --shift_hgvs 1 | h21
+h_hgvs_nofa        | mixed21.vcf | --no_stats --hgvs | h21_nofa
+h_sv               | sv21.vcf | --no_stats --everything | h21
+h_check_freq_e    | clinvar21.vcf | --no_stats --check_frequency --freq_pop gnomADe_NFE --freq_freq 0.01 --freq_gt_lt gt --freq_filter exclude | h21
+h_check_freq_1kg  | clinvar21.vcf | --no_stats --check_frequency --freq_pop 1KG_EUR --freq_freq 0.05 --freq_gt_lt lt --freq_filter include | h21
+h_cell_bad        | mixed21.vcf | --no_stats --regulatory --cell_type Nope | h21
+h_reg_json        | mixed21.vcf | --no_stats --regulatory --json --cell_type 'K562_(f,_53_y)' | h21

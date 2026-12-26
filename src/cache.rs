@@ -278,6 +278,13 @@ impl CacheDir {
         self.dir.join(chr).join(format!("{s}-{e}.gz"))
     }
 
+    /// The regulatory features file of a region (`{s}-{e}_reg.gz`).
+    pub fn reg_file(&self, chr: &str, region: i64) -> PathBuf {
+        let s = region * self.region_size + 1;
+        let e = (region + 1) * self.region_size;
+        self.dir.join(chr).join(format!("{s}-{e}_reg.gz"))
+    }
+
     /// Region indices `get_regions_from_coords` touches for [start, end].
     pub fn regions(&self, start: i64, end: i64, up_down: i64) -> std::ops::RangeInclusive<i64> {
         let (s, e) = if start > end { (end, start) } else { (start, end) };
@@ -323,6 +330,10 @@ fn seq_value(st: &Store, id: Option<Id>) -> Option<String> {
         return Some(s);
     }
     st.hash(d)?;
+    // Bio::Seq keeps its sequence in a Bio::PrimarySeq
+    if let Some(p) = st.get(d, "primary_seq") {
+        return seq_value(st, Some(p));
+    }
     opt_str(st, d, "seq").or_else(|| opt_str(st, d, "_seq"))
 }
 

@@ -68,6 +68,8 @@ pub struct OutCfg {
     pub flag_pick_allele: bool,
     pub flag_pick_allele_gene: bool,
     pub coding_only: bool,
+    /// --cell_type, split on commas
+    pub cell_type: Vec<String>,
     pub no_intergenic: bool,
     pub process_ref_homs: bool,
     pub variant_class: bool,
@@ -212,6 +214,7 @@ impl OutCfg {
             flag_pick_allele: cfg.on("flag_pick_allele"),
             flag_pick_allele_gene: cfg.on("flag_pick_allele_gene"),
             coding_only: cfg.on("coding_only"),
+            cell_type: cfg.list("cell_type"),
             no_intergenic: cfg.on("no_intergenic"),
             process_ref_homs: cfg.on("process_ref_homs"),
             variant_class: cfg.on("variant_class"),
@@ -341,6 +344,8 @@ pub struct ChromCtx<'a> {
     pub seq: &'a [u8],
     pub vep_compat: bool,
     pub vis: Option<&'a Vis>,
+    /// Regulatory features (--regulatory with a cache).
+    pub regs: Option<&'a crate::regfeat::RegIndex>,
     /// Other chromosomes named by breakends in the buffer: VEP loads their
     /// transcripts too, and compares them with the buffer's variants by
     /// position alone (InputBuffer::get_overlapping_vfs).
@@ -388,6 +393,8 @@ pub struct Ann {
     /// Index into ChromCtx::mates when the transcript is on another
     /// chromosome (structural variant breakends).
     pub mate: Option<usize>,
+    /// Regulatory feature index in ChromCtx::regs (tr is None then).
+    pub reg: Option<usize>,
 }
 
 /// One VariationFeatureOverlap (a transcript, or the intergenic region).
@@ -403,6 +410,8 @@ pub struct Vfo {
 #[derive(Clone, Debug, Default)]
 pub struct VfAnn {
     pub tvs: Vec<Vfo>,
+    /// RegulatoryFeatureVariations (by stable id), then MotifFeatureVariations
+    pub regs: Vec<Vfo>,
     pub intergenic: Option<Vfo>,
 }
 
@@ -547,6 +556,7 @@ fn annotate_sv_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
                         pick: false,
                         vf_coords: None,
                         mate,
+                        reg: None,
                     })
                     .collect();
                 // transcript_structural_variations is keyed by transcript
@@ -564,7 +574,7 @@ fn annotate_sv_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
         let mut anns = Vec::new();
         if bnds.is_empty() {
             let r = TvaOut { consequences: vec![Csq::Intergenic], ..Default::default() };
-            anns.push(Ann { tr: None, allele: term.clone(), allele_number: 1, is_reference: false, r, shift: None, pick: false, vf_coords: None, mate: None });
+            anns.push(Ann { tr: None, allele: term.clone(), allele_number: 1, is_reference: false, r, shift: None, pick: false, vf_coords: None, mate: None, reg: None });
         }
         out.intergenic = Some(Vfo { key: String::new(), tr: None, alleles: anns, affects_cds: false });
     }
@@ -710,9 +720,29 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
                 if !*is_ref && r.within_cds {
                     affects_cds = true;
                 }
-                anns.push(Ann { tr: Some(ti), allele: seq.clone(), allele_number: *num, is_reference: *is_ref, r, shift, pick: false, vf_coords: None, mate: None });
+                anns.push(Ann { tr: Some(ti), allele: seq.clone(), allele_number: *num, is_reference: *is_ref, r, shift, pick: false, vf_coords: None, mate: None, reg: None });
             }
             out.tvs.push(Vfo { key: tr.tv_key(), tr: Some(ti), alleles: anns, affects_cds });
+        }
+        // AnnotationType::RegFeat::annotate_InputBuffer
+        if let Some(ri) = ctx.regs {
+            for fi in ri.overlapping(&[(vf.start, vf.end)]) {
+                let f = &ri.feats[fi];
+                if f.is_motif() {
+                    continue;
+                }
+                let mut anns = Vec::new();
+                for (seq, is_ref, num) in &alleles {
+                    if *is_ref && !need_ref {
+                        continue;
+                    }
+                    let cons = crate::regfeat::small_consequences(vf.start, vf.end, &ref_seq, seq, f);
+                    let r = TvaOut { consequences: cons, ..Default::default() };
+                    anns.push(Ann { tr: None, allele: seq.clone(), allele_number: *num, is_reference: *is_ref, r, shift: None, pick: false, vf_coords: None, mate: None, reg: Some(fi) });
+                }
+                out.regs.push(Vfo { key: f.stable_id.clone(), tr: None, alleles: anns, affects_cds: false });
+            }
+            sort_regs(&mut out.regs, ri);
         }
     }
     out.tvs.sort_by(|a, b| a.key.cmp(&b.key));
@@ -731,11 +761,23 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
                 }
                 _ => None,
             };
-            anns.push(Ann { tr: None, allele: seq.clone(), allele_number: *num, is_reference: *is_ref, r, shift, pick: false, vf_coords: None, mate: None });
+            anns.push(Ann { tr: None, allele: seq.clone(), allele_number: *num, is_reference: *is_ref, r, shift, pick: false, vf_coords: None, mate: None, reg: None });
         }
         out.intergenic = Some(Vfo { key: String::new(), tr: None, alleles: anns, affects_cds: false });
     }
     out
+}
+
+/// 0 for RegulatoryFeatureVariations, 1 for MotifFeatureVariations (the
+/// latter are not produced: VEP 115 caches carry no motif features)
+fn reg_kind(_v: &Vfo) -> u8 {
+    0
+}
+
+/// get_all_RegulatoryFeatureVariations, then get_all_MotifFeatureVariations:
+/// each sorted by key.
+fn sort_regs(v: &mut [Vfo], _ri: &crate::regfeat::RegIndex) {
+    v.sort_by(|a, b| reg_kind(a).cmp(&reg_kind(b)).then(a.key.cmp(&b.key)));
 }
 
 /// rejoin_variants_in_InputBuffer: merge the annotations of split
@@ -749,6 +791,14 @@ pub fn rejoin(first: &mut VfAnn, other: VfAnn, other_allele_string: &str, coords
         first.tvs.push(tv);
     }
     first.tvs.sort_by(|a, b| a.key.cmp(&b.key));
+    for mut rv in other.regs {
+        rv.key = format!("{}_{}", other_allele_string, rv.key);
+        for a in rv.alleles.iter_mut() {
+            a.vf_coords = Some(coords);
+        }
+        first.regs.push(rv);
+    }
+    first.regs.sort_by(|a, b| reg_kind(a).cmp(&reg_kind(b)).then(a.key.cmp(&b.key)));
     if let Some(iv) = other.intergenic {
         match first.intergenic.as_mut() {
             Some(oiv) => oiv.alleles.extend(iv.alleles.into_iter().filter(|a| !a.is_reference)),
@@ -906,6 +956,7 @@ pub fn select_vfoas<'b>(vf: &Vf, va: &'b VfAnn, oc: &OutCfg, ctx: Option<&ChromC
         return vec![];
     }
     let mut vfos: Vec<&Vfo> = va.tvs.iter().collect();
+    vfos.extend(va.regs.iter());
     if oc.coding_only {
         vfos.retain(|v| v.affects_cds);
     } else if let Some(iv) = &va.intergenic {
@@ -1186,6 +1237,18 @@ pub fn vfoa_hash(
                 add_colocated_frequency_data(&mut h, e, oc, &allele, unshifted.as_deref());
             }
         }
+    }
+    if let Some(f) = a.reg.and_then(|fi| ctx.and_then(|c| c.regs).map(|r| &r.feats[fi])) {
+        // RegulatoryFeatureVariationAllele_to_output_hash
+        h.insert("Feature_type".into(), V::s("RegulatoryFeature"));
+        h.insert("Feature".into(), V::S(f.stable_id.clone()));
+        if !oc.cell_type.is_empty() {
+            h.insert("CELL_TYPE".into(), V::L(f.cell_types_for(&oc.cell_type)));
+        }
+        if let Some(ft) = &f.feature_type {
+            h.insert("BIOTYPE".into(), V::S(ft.clone()));
+        }
+        return h;
     }
     let Some((ctx, ti)) = ctx.and_then(|c| c.at(a)) else {
         // IntergenicVariationAllele
