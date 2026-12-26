@@ -20,7 +20,7 @@ pub fn registry() -> Vec<(&'static str, super::Ctor)> {
 }
 
 fn assembly(cfg: &Config) -> Option<String> {
-    cfg.s("assembly").map(String::from)
+    super::init_assembly(cfg).map(String::from)
 }
 
 // ------------------------------------------------------------------ CADD
@@ -295,7 +295,7 @@ fn revel(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
     if n != 7 && n != 8 && n != 9 {
         return Err("ERROR: Column count must be 8 or 9 for REVEL files with GRCh38 positions or 7 for REVEL files with GRCh37 positions only .\n".into());
     }
-    let Some(asm) = cfg.s("assembly").or(cfg.s("human_assembly")).map(String::from) else {
+    let Some(asm) = super::init_assembly(cfg).or(cfg.s("human_assembly")).map(String::from) else {
         return Err("specify assembly using --assembly [assembly]\n".into());
     };
     let want = match asm.as_str() {
@@ -306,7 +306,7 @@ fn revel(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
     if !want.is_some_and(|w| headers.iter().any(|x| x == w)) {
         return Err(format!("ERROR: Assembly is {asm} but REVEL file does not contain {} in header.\n", want.unwrap_or("")));
     }
-    let grch37 = cfg.s("assembly").is_some_and(|a| a.contains("37"));
+    let grch37 = super::init_assembly(cfg).is_some_and(|a| a.contains("37"));
     Ok(Box::new(Revel { src, cols: n, no_match: no_match.is_some_and(|v| crate::perl::truthy(Some(&v))), grch37 }))
 }
 
@@ -748,7 +748,7 @@ struct Mtr {
 fn mtr(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
     let file = params.first().cloned().unwrap_or_default();
     let src = TabixSource::open(&[file])?;
-    if cfg.s("assembly") != Some("GRCh37") {
+    if super::init_assembly(cfg) != Some("GRCh37") {
         return Err("Assembly is not GRCh37, MTR only works with GRCh37. \n".into());
     }
     let headers: Vec<String> = src.files[0].header.last().map(|l| l.trim_start_matches('#').split_whitespace().map(String::from).collect()).unwrap_or_default();
@@ -856,7 +856,7 @@ struct Eve {
 }
 
 fn eve(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
-    let asm = cfg.s("assembly").or(cfg.s("human_assembly")).unwrap_or("");
+    let asm = super::init_assembly(cfg).or(cfg.s("human_assembly")).unwrap_or("");
     if asm != "GRCh38" {
         return Err("\nAssembly is not GRCh38, EVE only works with GRCh38. \n".into());
     }
@@ -962,7 +962,7 @@ fn varity(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> 
     let file = if h.is_empty() { params.first().cloned().unwrap_or_default() } else { h.get("file").cloned().unwrap_or_default() };
     let mut src = TabixSource::open(&[file])?.no_expand();
     src.user_params(&h);
-    if cfg.s("assembly") != Some("GRCh37") {
+    if super::init_assembly(cfg) != Some("GRCh37") {
         return Err("Assembly is not GRCh37, VARITY only works with GRCh37. \n".into());
     }
     Ok(Box::new(Varity { src }))
@@ -1028,7 +1028,7 @@ fn primate_ai(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, Stri
     if file.is_empty() || !std::path::Path::new(&file).exists() {
         return Err(format!("ERROR: PrimateAI scores file {file} not found\n"));
     }
-    let asm = cfg.s("assembly").unwrap_or("");
+    let asm = super::init_assembly(cfg).unwrap_or("");
     let src = TabixSource::open(&[file.clone()])?.no_expand();
     if file.contains("GRCh37") && asm != "GRCh37" {
         return Err("The PrimateAI scores file contains GRCh37 coordinates, but you have not selected the GRCh37 assembly in your input. Please check and try again.\n".into());
@@ -1111,7 +1111,7 @@ fn dbscsnv(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String>
             return Err(format!("ERROR: Could not find required column {h} in {file}\n"));
         }
     }
-    let asm = params.get(1).filter(|a| crate::perl::truthy(Some(a))).cloned().or_else(|| cfg.s("assembly").map(String::from));
+    let asm = params.get(1).filter(|a| crate::perl::truthy(Some(a))).cloned().or_else(|| super::init_assembly(cfg).map(String::from));
     let pos_column = match asm.as_deref() {
         Some("GRCh37") => "pos".to_string(),
         Some("GRCh38") => "hg38_pos".to_string(),

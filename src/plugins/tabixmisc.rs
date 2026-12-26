@@ -177,7 +177,7 @@ fn phenotype_orthologous(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Pl
     };
     let mut src = TabixSource::open(&[file])?.no_expand();
     src.user_params(&h);
-    if cfg.on("_assembly_from_cache") || cfg.s("assembly") != Some("GRCh38") {
+    if super::init_assembly(cfg) != Some("GRCh38") {
         return Err("Assembly is not GRCh38, PhenotypeOrthologous only works with GRCh38. \n".into());
     }
     let mut model = h.get("model").cloned();

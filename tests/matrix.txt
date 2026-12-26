@@ -181,3 +181,5 @@ h_phenortho_rat    | mixed21.vcf | --no_stats --plugin PhenotypeOrthologous,file
 h_phenortho_json   | mixed21.vcf | --no_stats --json --plugin PhenotypeOrthologous,file=plugins/pheno_ortho.gff.gz --assembly GRCh38 | h21
 h_phenortho_mjson  | mixed21.vcf | --no_stats --json --plugin PhenotypeOrthologous,file=plugins/pheno_ortho.gff.gz,model=mouse --assembly GRCh38 | h21
 h_phenortho_noasm  | mixed21.vcf | --no_stats --plugin PhenotypeOrthologous,file=plugins/pheno_ortho.gff.gz | h21
+h_eve_asm          | mixed21.vcf | --no_stats --plugin EVE,file=plugins/eve.vcf.gz | h21
+h_dbscsnv_asm      | mixed21.vcf | --no_stats --plugin dbscSNV,plugins/dbscSNV1.1_GRCh38.txt.gz | h21

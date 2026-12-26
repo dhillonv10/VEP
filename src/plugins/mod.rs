@@ -138,6 +138,16 @@ pub trait Plugin: Send + Sync {
     fn run(&self, p: &Pctx, line: &Hash) -> Out;
 }
 
+/// `$self->{config}->{assembly}` as a plugin's new() sees it: VEP creates
+/// plugins before it reads the cache's info.txt.
+pub fn init_assembly(cfg: &Config) -> Option<&str> {
+    if cfg.on("_assembly_from_cache") {
+        None
+    } else {
+        cfg.s("assembly")
+    }
+}
+
 /// Filter plugins (BaseVepFilterPlugin): run returns {} or undef.
 pub fn filter(keep: bool) -> Out {
     if keep {
