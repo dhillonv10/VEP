@@ -444,6 +444,7 @@ struct Tva<'a> {
     pub prediction: bool,
     /// --remove_hgvsp_version
     pub remove_hgvsp_version: bool,
+    pub vf_strand: i64,
     /// Structural variant class predicates (TranscriptStructuralVariation).
     sv: Option<sv::SvClass>,
     /// _bvfo_preds returned early: the SV covers the whole transcript, so
@@ -608,6 +609,7 @@ impl<'a> Tva<'a> {
             c_ins_del_start: Cell::new(None),
             prediction: false,
             remove_hgvsp_version: false,
+            vf_strand: 1,
             up_dist,
             down_dist,
             inv_shift: 0,
@@ -1431,6 +1433,11 @@ pub struct Options {
     /// The VF is a piece of a --minimal split: VEP's rejoin runs a first
     /// output pass over it whose HGVS calls leave shifted positions behind.
     pub split_piece: bool,
+    /// The writer resets transcript coordinates before the --minimal rejoin
+    /// (VCF and JSON output) rather than after it.
+    pub split_reset_first: bool,
+    /// The 3' shift from the restored record coordinates (see split_coords).
+    pub split_shift: Option<Shift>,
     /// The unsplit record's coordinates for a --minimal piece: after the
     /// rejoin VEP resets the transcript variation's cached positions and
     /// recomputes them from the rejoined (original) feature.
@@ -1439,6 +1446,9 @@ pub struct Options {
     pub down: i64,
     /// get_max_shift_length: added to the up/downstream distances.
     pub max_shift: i64,
+    /// Strand the input gave the alleles on. Alleles reach the engine on the
+    /// forward strand; VEP's shift_feature_seqs rotates them on this strand.
+    pub vf_strand: i64,
 }
 
 impl Default for Options {
@@ -1454,10 +1464,13 @@ impl Default for Options {
             shift_3prime: false,
             shift_hgvs: true,
             split_piece: false,
+            split_reset_first: false,
+            split_shift: None,
             split_coords: None,
             up: UPSTREAM_DISTANCE,
             down: DOWNSTREAM_DISTANCE,
             max_shift: 0,
+            vf_strand: 1,
         }
     }
 }
@@ -1501,6 +1514,7 @@ pub fn annotate(
     };
     t.prediction = opts.prediction;
     t.remove_hgvsp_version = opts.remove_hgvsp_version;
+    t.vf_strand = opts.vf_strand;
     if shifted.is_some() {
         t.inv_shift = shift.map(|s| s.length).unwrap_or(0);
         t.unshifted_vs = Some(vs);
@@ -1535,6 +1549,7 @@ pub fn annotate(
         }
         t0.prediction = opts.prediction;
         t0.remove_hgvsp_version = opts.remove_hgvsp_version;
+        t0.vf_strand = opts.vf_strand;
         Some(t0)
     } else {
         None
@@ -1591,7 +1606,14 @@ pub fn annotate(
             }
         }
         if opts.hgvsp && !opts.is_reference {
-            out.hgvsp = th.hgvs_protein(shift, var_class).map(|p| if opts.no_escape { p } else { p.replace('=', "%3D") });
+            // tab output after a --minimal rejoin: the final hgvs_protein
+            // runs on the original record's coordinates
+            let tsplit = opts
+                .split_coords
+                .filter(|&c| c != (vs, ve) && t0.is_none())
+                .map(|(os, oe)| Tva::new_with(tr, sq, os + t.vs - vs, oe + t.vs - vs, &t.ref_vfs, &t.alt_vfs, opts));
+            let pshift = if tsplit.is_some() { opts.split_shift.as_ref() } else { shift };
+            out.hgvsp = th.hgvs_protein_at(pshift, var_class, tsplit.as_ref(), shift).map(|p| if opts.no_escape { p } else { p.replace('=', "%3D") });
             if offset != 0 && out.hgvsp.is_some() {
                 out.hgvs_offset = Some(offset * tr.strand);
             }
@@ -1629,18 +1651,27 @@ fn second_pass_positions(
     let rotated = if tr.strand == -1 && sh.length > orig.len() as i64 { orig.to_string() } else { sh.shifted_allele.clone() };
     let (r, a) = if var_class == "deletion" { (rotated, alt_vfs.to_string()) } else { (ref_vfs.to_string(), rotated) };
     let ts = Tva::new_with(tr, sq, vs + off, ve + off, &r, &a, opts);
-    out.protein_position = Some(format_coords(ts.c.tl_s, ts.c.tl_e));
+    // the tab writer resets the coordinates after the rejoin; the VCF and
+    // JSON writers reset them before it, so the shifted ones survive
+    let positions = opts.split_reset_first;
+    if positions {
+        out.protein_position = Some(format_coords(ts.c.tl_s, ts.c.tl_e));
+    }
     if ts.c.tl_s.unwrap_or(0) == 0 || ts.c.tl_e.unwrap_or(0) == 0 {
         // hgvs_protein returned before recomputing the peptides
         return;
     }
-    out.cds_position = Some(format_coords(ts.c.cds_s, ts.c.cds_e));
+    if positions {
+        out.cds_position = Some(format_coords(ts.c.cds_s, ts.c.cds_e));
+    }
     // shift_feature_seqs rotates variation_feature_seq too
     let n = if tr.strand == -1 { seq_length(alt_vfs).unwrap_or(0) - sh.length } else { sh.length };
     if n > 0 && alt_vfs != "-" && !alt_vfs.is_empty() {
-        let len = alt_vfs.len() as i64;
+        // the Allele column is on the input's strand
+        let a = if opts.vf_strand < 0 { revcomp(alt_vfs) } else { alt_vfs.to_string() };
+        let len = a.len() as i64;
         let k = (n % len) as usize;
-        out.allele_override = Some(format!("{}{}", &alt_vfs[k..], &alt_vfs[..k]));
+        out.allele_override = Some(format!("{}{}", &a[k..], &a[..k]));
     }
     out.amino_acids = match (ts.alt_pep.as_deref().filter(|s| !s.is_empty()), ts.ref_pep.as_deref().filter(|s| !s.is_empty())) {
         (Some(a), Some(r)) => Some(if r != a { format!("{r}/{a}") } else { a.to_string() }),
@@ -1674,7 +1705,11 @@ impl<'a> Tva<'a> {
     }
 
     /// TranscriptVariationAllele::hgvs_protein
-    fn hgvs_protein(&self, shift: Option<&Shift>, var_class: &str) -> Option<String> {
+    /// `at`: the transcript variation's coordinates belong to another VF
+    /// position (a --minimal piece whose record coordinates were restored).
+    /// An unshifted allele keeps its cached codons and peptides; only the
+    /// translation coordinates move.
+    fn hgvs_protein_at(&self, shift: Option<&Shift>, var_class: &str, at: Option<&Tva>, piece: Option<&Shift>) -> Option<String> {
         if self.alt_vfs.bytes().any(|b| !b"ACGTacgt-".contains(&b)) {
             return None;
         }
@@ -1684,17 +1719,43 @@ impl<'a> Tva<'a> {
             return None;
         }
         let l = shift.map(|s| s.length).unwrap_or(0);
-        // coordinates and alleles at the shifted position
-        let (c, alt_vfs, ref_vfs) = if l != 0 {
+        let len = seq_length(&self.alt_vfs).unwrap_or(0);
+        // shift_feature_seqs rotates the VF-strand allele; on the reverse VF
+        // strand that is the opposite rotation of ours
+        let rotated = |l: i64| {
+            let rot = (if tr.strand == -1 { len - l } else { l }).max(0);
+            let rot = if self.vf_strand < 0 && len > 0 { (len - rot % len) % len } else { rot };
+            rotate_left(&self.alt_vfs, rot)
+        };
+        // the shifted (forward-strand) deletion is stored as the ref's
+        // variation_feature_seq, i.e. read on the VF strand
+        let shifted_ref = |sh: &Shift| {
+            if var_class == "deletion" {
+                if self.vf_strand < 0 { revcomp(&sh.shifted_allele) } else { sh.shifted_allele.clone() }
+            } else {
+                self.ref_vfs.clone()
+            }
+        };
+        // c: transcript variation coordinates; pc: where the peptides were
+        // computed (they stay cached on the allele when nothing shifts)
+        let (c, pc, alt_vfs, ref_vfs) = if let Some(a) = at {
+            let pl = piece.map(|s| s.length).unwrap_or(0);
+            let (alt1, ref1, c1) = match piece {
+                Some(p) if pl != 0 => (rotated(pl), shifted_ref(p), self.coords_at(pl * tr.strand).2),
+                _ => (self.alt_vfs.clone(), self.ref_vfs.clone(), self.c),
+            };
+            if l != 0 {
+                let (_, _, c) = a.coords_at(l * tr.strand);
+                let alt = if pl != 0 { alt1 } else { rotated(l) };
+                (c, c, alt, shifted_ref(shift.unwrap()))
+            } else {
+                (a.c, c1, alt1, ref1)
+            }
+        } else if l != 0 {
             let (_, _, c) = self.coords_at(l * tr.strand);
-            let sh = shift.unwrap();
-            let len = seq_length(&self.alt_vfs).unwrap_or(0);
-            let rot = if tr.strand == -1 { len - l } else { l };
-            let alt = rotate_left(&self.alt_vfs, rot);
-            let r = if var_class == "deletion" { sh.shifted_allele.clone() } else { self.ref_vfs.clone() };
-            (c, alt, r)
+            (c, c, rotated(l), shifted_ref(shift.unwrap()))
         } else {
-            (self.c, self.alt_vfs.clone(), self.ref_vfs.clone())
+            (self.c, self.c, self.alt_vfs.clone(), self.ref_vfs.clone())
         };
         let (ts, te) = (c.tl_s?, c.tl_e?);
         if ts == 0 || te == 0 {
@@ -1702,8 +1763,8 @@ impl<'a> Tva<'a> {
         }
         let pid = coding.protein_id.clone().unwrap_or_default();
         let ref_name = crate::transcript::versioned(&pid, if self.remove_hgvsp_version { None } else { coding.protein_version.as_deref() });
-        let alt_codon = self.codon_for(&c, &alt_vfs, false);
-        let ref_codon = self.codon_for(&c, &ref_vfs, true);
+        let alt_codon = self.codon_for(&pc, &alt_vfs, false);
+        let ref_codon = self.codon_for(&pc, &ref_vfs, true);
         let alt_pep = self.peptide_for(alt_codon.as_deref(), &alt_vfs);
         let ref_pep = self.peptide_for(ref_codon.as_deref(), &ref_vfs)?;
         if ref_pep.is_empty() {

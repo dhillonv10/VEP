@@ -773,6 +773,16 @@ impl Runner {
         let format = Format::from_name(&fmt_name).ok_or_else(|| format!("ERROR: Unknown or unsupported input format '{fmt_name}'"))?;
         let delim = delimiter.unwrap_or_else(|| "\t".into());
         self.cfg.set("delimiter", &delim);
+        if format == Format::Region {
+            // Parser::Region: needs a reference and always looks it up
+            if self.cfg.on("offline") && self.cfg.s("fasta").is_none() {
+                return Err("ERROR: Cannot use Region format in offline mode without a FASTA file".into());
+            }
+            if self.cfg.on("check_ref") {
+                return Err("ERROR: Region format is not compatible with --check_ref".into());
+            }
+            self.cfg.set("lookup_ref", "1");
+        }
         let mut parser = InputParser::new(&self.cfg, format, &delim);
         self.oc = OutCfg::new(&self.cfg, self.oc.custom_headers.clone(), format == Format::Vcf);
 
@@ -968,6 +978,7 @@ impl Runner {
             let mut changed = 0;
             let mut base = 1;
             let first_idx = out.len();
+            let mut first_class: Option<String> = None;
             for alt in &parts[1..] {
                 let (r, a, s, e, c) = trim_sequences(&orig_ref, alt, vf.start, vf.end, true);
                 if c {
@@ -986,8 +997,16 @@ impl Runner {
                     nv.original_end = Some(vf.end);
                     nv.minimised = true;
                     nv.first = true;
+                    first_class = Some(crate::vcf::var_class_display(&nv.class_so_term()).to_string());
                 } else {
                     nv.merge_with = Some(first_idx);
+                    nv.split_class = first_class.clone();
+                    // the tab writer resets positions after the rejoin, so
+                    // merged pieces are recomputed at the original
+                    // coordinates too; the VCF and JSON writers reset first
+                    if !self.cfg.on("vcf") && !self.cfg.on("json") {
+                        nv.split_coords = Some((vf.start, vf.end));
+                    }
                     nv.base_allele_number = base;
                     base += 1;
                 }

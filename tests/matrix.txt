@@ -44,3 +44,9 @@ tfilter_bio        | mixed21.vcf | --no_stats --symbol --transcript_filter "biot
 tfilter_multi      | mixed21.vcf | --no_stats --symbol --biotype --transcript_filter "gene_symbol match ^A" --transcript_filter "not strand is -1"
 tfilter_canon      | mixed21.vcf | --no_stats --vcf --symbol --transcript_filter "is_canonical"
 tfilter_excl       | mixed21.vcf | --no_stats --exclude_predicted --transcript_filter "stable_id in ENST00000400304,ENST00000286827,ENST00000541036"
+fmt_ensembl        | ens21.txt   | --no_stats --symbol --hgvs --variant_class
+fmt_ensembl_vcf    | ens21.txt   | --no_stats --vcf --symbol --hgvs --allele_number --uploaded_allele --show_ref_allele
+fmt_ensembl_json   | ens21.txt   | --no_stats --json --hgvs --variant_class
+fmt_region         | region21.txt | --no_stats --symbol --hgvs --variant_class
+fmt_region_vcf     | region21.txt | --no_stats --vcf --hgvs --spdi --hgvsg
+fmt_ensembl_min    | ens21.txt   | --no_stats --minimal --hgvs --check_ref

@@ -72,6 +72,9 @@ pub struct Vf {
     pub merge_with: Option<usize>,
     /// Coordinates of the unsplit record, on the first --minimal piece.
     pub split_coords: Option<(i64, i64)>,
+    /// --minimal merged piece: the variant class of the record's first
+    /// piece, which the restored record keeps.
+    pub split_class: Option<String>,
     pub base_allele_number: usize,
     /// Input sequence number of the original record (for rejoining).
     pub record_id: usize,

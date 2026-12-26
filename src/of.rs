@@ -534,6 +534,10 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
     let so_class = vf.class_so_term();
     let var_class = crate::vcf::var_class_display(&so_class);
     let ref_seq = alleles[0].0.clone();
+    // alleles are given on the VF's strand; the engine works on the forward
+    // strand (a TVA's feature_seq is the allele flipped to the transcript)
+    let fwd = |s: &str| if vf.strand < 0 && s != "-" { crate::seq::revcomp(s) } else { s.to_string() };
+    let fref = fwd(&ref_seq);
     let opts = Options {
         hgvsc: oc.hgvsc,
         hgvsp: oc.hgvsp,
@@ -545,10 +549,13 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
         shift_3prime: oc.shift_3prime,
         shift_hgvs: oc.shift_hgvs,
         split_piece: vf.first || vf.merge_with.is_some(),
+        split_reset_first: matches!(oc.fmt, OutFmt::Vcf | OutFmt::Json),
+        split_shift: None,
         split_coords: vf.split_coords,
         up: oc.up,
         down: oc.down,
         max_shift: 0,
+        vf_strand: vf.strand,
     };
     let mut opts = opts;
     let want_shift = ((oc.hgvsc || oc.hgvsp) && oc.shift_hgvs) || oc.shift_3prime;
@@ -584,7 +591,7 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
                     }
                     let sh = shift_cache
                         .entry((seq.clone(), strand))
-                        .or_insert_with(|| genomic_shift(ctx.seq, vf.start, vf.end, &ref_seq, seq, var_class, strand));
+                        .or_insert_with(|| genomic_shift(ctx.seq, vf.start, vf.end, &fref, &fwd(seq), var_class, strand));
                     if let Some(sh) = sh {
                         max = max.max(sh.length);
                     }
@@ -604,13 +611,25 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
                 let shift = if want_shift && !*is_ref {
                     shift_cache
                         .entry((seq.clone(), tr.strand))
-                        .or_insert_with(|| genomic_shift(ctx.seq, vf.start, vf.end, &ref_seq, seq, var_class, tr.strand))
+                        .or_insert_with(|| genomic_shift(ctx.seq, vf.start, vf.end, &fref, &fwd(seq), var_class, tr.strand))
                         .clone()
                 } else {
                     None
                 };
-                let o = Options { is_reference: *is_ref, ..opts.clone() };
-                let r = annotate(tr, &sq, vf.start, vf.end, &ref_seq, seq, var_class, shift.as_ref(), &o);
+                // after the tab writer's rejoin, hgvs_protein shifts again
+                // from the record's restored coordinates
+                // (the first piece finds its own shift again; the others are
+                // shifted as the first piece's class, against the record)
+                let split_shift = match vf.split_coords {
+                    Some(_) if vf.first => shift.clone(),
+                    Some((os, oe)) if want_shift && !*is_ref && !opts.split_reset_first && (os, oe) != (vf.start, vf.end) => {
+                        let class = vf.split_class.as_deref().unwrap_or(var_class);
+                        genomic_shift(ctx.seq, os, oe, &fref, &fwd(seq), class, tr.strand)
+                    }
+                    _ => None,
+                };
+                let o = Options { is_reference: *is_ref, split_shift, ..opts.clone() };
+                let r = annotate(tr, &sq, vf.start, vf.end, &fref, &fwd(seq), var_class, shift.as_ref(), &o);
                 if !*is_ref && r.within_cds {
                     affects_cds = true;
                 }
@@ -631,7 +650,7 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
             // when shifting with --shift_genomic
             let shift = match ctx {
                 Some(ctx) if oc.shift_3prime && oc.shift_genomic && !*is_ref => {
-                    genomic_shift(ctx.seq, vf.start, vf.end, &ref_seq, seq, var_class, 1)
+                    genomic_shift(ctx.seq, vf.start, vf.end, &fref, &fwd(seq), var_class, 1)
                 }
                 _ => None,
             };
@@ -1090,8 +1109,10 @@ fn base_transcript_hash(h: &mut Hash, a: &Ann, vf: &Vf, oc: &OutCfg, tr: &Transc
         _ => vec![],
     };
     if cons_terms.iter().any(|t| t == "upstream_gene_variant" || t == "downstream_gene_variant") {
+        // distance_to_transcript is cached on the transcript variation when
+        // first rendered, i.e. at a --minimal piece's own coordinates
         let (vs, ve) = a.vf_coords.unwrap_or((vf.start, vf.end));
-        let d = [vs - tr.start, vs - tr.end, ve - tr.start, ve - tr.end].iter().map(|x| x.abs()).min().unwrap();
+        let d = a.r.distance.unwrap_or_else(|| [vs - tr.start, vs - tr.end, ve - tr.start, ve - tr.end].iter().map(|x| x.abs()).min().unwrap());
         h.insert("DISTANCE".into(), V::S(d.to_string()));
     }
     if oc.symbol {
