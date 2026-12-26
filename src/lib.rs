@@ -15,6 +15,7 @@ pub mod hgvs;
 pub mod json;
 pub mod of;
 pub mod perl;
+pub mod plugins;
 pub mod runner;
 pub mod seq;
 pub mod stats;

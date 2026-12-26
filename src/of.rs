@@ -102,6 +102,8 @@ pub struct OutCfg {
     pub fields: Vec<String>,
     /// Custom header pairs [name, description] (GFF/GTF sources and --custom).
     pub custom_headers: Vec<(String, String)>,
+    pub plugins: std::sync::Arc<crate::plugins::PluginSet>,
+    pub plugin_headers: Vec<(String, String)>,
     pub field_order: HashMap<String, usize>,
     pub input_is_vcf: bool,
     pub delimiter: String,
@@ -152,7 +154,8 @@ pub fn flag_fields(cfg: &Config) -> Vec<String> {
 }
 
 impl OutCfg {
-    pub fn new(cfg: &Config, custom_headers: Vec<(String, String)>, input_is_vcf: bool) -> OutCfg {
+    pub fn new(cfg: &Config, custom_headers: Vec<(String, String)>, plugins: std::sync::Arc<crate::plugins::PluginSet>, input_is_vcf: bool) -> OutCfg {
+        let plugin_headers = plugins.headers();
         let fmt = match cfg.str_or("output_format", "vep") {
             "vcf" => OutFmt::Vcf,
             "tab" => OutFmt::Tab,
@@ -172,12 +175,14 @@ impl OutCfg {
                             f.push(x.clone());
                         }
                     }
+                    f.extend(plugin_headers.iter().map(|h| h.0.clone()));
                     f.extend(custom_headers.iter().map(|h| h.0.clone()));
                     f
                 }
                 OutFmt::Tab => {
                     let mut f: Vec<String> = DEFAULT_OUTPUT_COLS.iter().map(|s| s.to_string()).collect();
                     f.extend(ff.iter().cloned());
+                    f.extend(plugin_headers.iter().map(|h| h.0.clone()));
                     f.extend(custom_headers.iter().map(|h| h.0.clone()));
                     f
                 }
@@ -254,6 +259,8 @@ impl OutCfg {
             flag_fields: ff,
             fields,
             custom_headers,
+            plugins,
+            plugin_headers,
             field_order,
             input_is_vcf,
             delimiter: match cfg.s("delimiter") {
@@ -1807,6 +1814,16 @@ pub fn vf_output_hashes(
     let mut out = Vec::with_capacity(sel.len());
     for (a, pick) in sel {
         let h = vfoa_hash(vfh.clone(), a, pick, vf, oc, ctx, &mut extra);
+        let h = if oc.plugins.plugins.is_empty() {
+            h
+        } else {
+            let p = crate::plugins::Pctx { vf, a, tr: ctx.and_then(|c| c.at(a)), oc };
+            let feature = if a.tr.is_some() { "Transcript" } else { "Intergenic" };
+            match oc.plugins.run(&p, h, feature) {
+                Some(h) => h,
+                None => continue,
+            }
+        };
         if let Some(st) = stats.as_mut() {
             st.log_vfoa(a, &h, ctx);
             for (tool, pred) in sift_polyphen_log(a, oc, ctx) {
@@ -2210,7 +2227,7 @@ pub fn tab_headers(oc: &OutCfg, info: &HeaderInfo) -> Vec<String> {
         h.push(format!("## {k} version {v}"));
     }
     let desc = |f: &str| field_description(f).map(|s| s.to_string());
-    let other: HashMap<&str, &str> = oc.custom_headers.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let other: HashMap<&str, &str> = oc.plugin_headers.iter().chain(oc.custom_headers.iter()).map(|(a, b)| (a.as_str(), b.as_str())).collect();
     h.push("## Column descriptions:".into());
     match oc.fmt {
         OutFmt::Tab => {
@@ -2227,7 +2244,7 @@ pub fn tab_headers(oc: &OutCfg, info: &HeaderInfo) -> Vec<String> {
             for f in &oc.fields {
                 h.push(format!("## {} : {}", f, desc(f).unwrap_or_else(|| "?".into())));
             }
-            for (a, b) in &oc.custom_headers {
+            for (a, b) in oc.plugin_headers.iter().chain(oc.custom_headers.iter()) {
                 h.push(format!("## {a} : {b}"));
             }
         }
@@ -2277,6 +2294,9 @@ pub fn vcf_headers(oc: &OutCfg, info: &HeaderInfo) -> Vec<String> {
         oc.vcf_info_field,
         oc.fields.join("|")
     ));
+    for (a, b) in &oc.plugin_headers {
+        headers.push(format!("##{a}={b}"));
+    }
     for (a, b) in &oc.custom_headers {
         headers.push(format!("##INFO=<ID={a},Number=.,Type=String,Description=\"{b}\">"));
     }

@@ -115,7 +115,8 @@ def warnings(path):
     if not os.path.exists(path):
         return Counter()
     with open(path) as f:
-        return Counter(l.rstrip("\n") for l in f if "Parent entries" not in l)
+        # Perl's @INC list in plugin load failures is install-specific
+        return Counter(re.sub(r" \(@INC contains: .*", "", l.rstrip("\n")) for l in f if "Parent entries" not in l)
 
 
 # text stats sections whose order VEP sorts with ties broken by Perl hash order

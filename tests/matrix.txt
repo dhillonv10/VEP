@@ -85,3 +85,15 @@ cu_bed_two         | mixed21.vcf | --no_stats --vcf --custom custom/regions.bed.
 cu_bw              | mixed21.vcf | --no_stats --custom custom/score.bw,BW,bigwig,exact,0
 cu_bw_overlap      | mixed21.vcf | --no_stats --custom file=custom/score.bw,short_name=BW,format=bigwig,type=overlap,summary_stats=min%max%mean%count%sum
 cu_bw_json         | mixed21.vcf | --no_stats --json --custom file=custom/score.bw,short_name=BW,format=bigwig,type=overlap,coords=1
+# plugins (truth needs VEP_PLUGINS=<VEP_plugins checkout>)
+pl_simple          | mixed21.vcf | --no_stats --plugin Blosum62 --plugin TSSDistance --plugin NMD --plugin SpliceRegion
+pl_simple_tab      | mixed21.vcf | --no_stats --tab --plugin Blosum62 --plugin TSSDistance,both_direction=1 --plugin SpliceRegion,extended
+pl_simple_vcf      | mixed21.vcf | --no_stats --vcf --plugin Blosum62 --plugin NMD --plugin SpliceRegion
+pl_simple_json     | mixed21.vcf | --no_stats --json --plugin Blosum62 --plugin SpliceRegion
+pl_filters         | mixed21.vcf | --no_stats --plugin NonSynonymousFilter
+pl_rank            | mixed21.vcf | --no_stats --plugin RankFilter,missense_variant
+pl_rank_default    | mixed21.vcf | --no_stats --plugin RankFilter
+pl_ccds            | mixed21.vcf | --no_stats --plugin CCDSFilter
+pl_sv              | sv21.vcf | --no_stats --plugin TSSDistance --plugin RankFilter,intron_variant
+pl_missing         | mixed21.vcf | --no_stats --plugin NoSuchPlugin --plugin Blosum62
+cy_plugins         | yeast/yeast_syn.vcf | --no_stats --plugin Blosum62 --plugin NMD --plugin CCDSFilter | yeast

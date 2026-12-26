@@ -683,7 +683,11 @@ impl Runner {
             .or(cfg.int("threads"))
             .map(|x| x.max(1) as usize)
             .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
-        let oc = OutCfg::new(&cfg, custom_headers, false);
+        let (plugin_set, plugin_warns) = crate::plugins::PluginSet::load(&cfg)?;
+        for w in plugin_warns {
+            warner.warn(&w);
+        }
+        let oc = OutCfg::new(&cfg, custom_headers, std::sync::Arc::new(plugin_set), false);
         let chr_filter = expand_chr_list(&cfg.list("chr"));
         let max_sv_size = cfg.int("max_sv_size").unwrap_or(10_000_000);
         Ok(Runner {
@@ -1099,7 +1103,7 @@ impl Runner {
             self.cfg.set("lookup_ref", "1");
         }
         let mut parser = InputParser::new(&self.cfg, format, &delim);
-        self.oc = OutCfg::new(&self.cfg, self.oc.custom_headers.clone(), format == Format::Vcf);
+        self.oc = OutCfg::new(&self.cfg, self.oc.custom_headers.clone(), self.oc.plugins.clone(), format == Format::Vcf);
 
         // output
         let out_name = self.cfg.str_or("output_file", "variant_effect_output.txt").to_string();

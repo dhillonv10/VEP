@@ -82,6 +82,18 @@ pub enum Csq {
 }
 
 impl Csq {
+    pub const ALL: [Csq; 41] = {
+        use Csq::*;
+        [
+            TranscriptAblation, SpliceAcceptor, SpliceDonor, StopGained, Frameshift, StopLost, StartLost,
+            TranscriptAmplification, InframeInsertion, InframeDeletion, Missense, ProteinAltering,
+            SpliceDonor5thBase, SpliceRegion, SpliceDonorRegion, SplicePolypyrimidine, IncompleteTerminalCodon,
+            StartRetained, StopRetained, Synonymous, CodingSequence, MatureMirna, FivePrimeUtr, ThreePrimeUtr,
+            NonCodingExon, Intron, Nmd, NonCodingTranscript, CodingTranscript, Upstream, Downstream, Intergenic,
+            SequenceVariant, FeatureElongation, FeatureTruncation, TfbsAblation, TfbsAmplification, TfBindingSite,
+            RegulatoryAblation, RegulatoryAmplification, RegulatoryRegion,
+        ]
+    };
     pub fn rank(&self) -> u32 {
         use Csq::*;
         match self {
@@ -350,6 +362,8 @@ pub struct TvaOut {
     pub translation_end: Option<i64>,
     pub cdna_start: Option<i64>,
     pub cdna_end: Option<i64>,
+    pub cds_start: Option<i64>,
+    pub cds_end: Option<i64>,
     /// _pre_consequence_predicates coding
     pub coding: bool,
 }
@@ -1568,6 +1582,8 @@ pub fn annotate(
     out.coding = pre.coding;
     out.cdna_start = t.c.cdna_s;
     out.cdna_end = t.c.cdna_e;
+    out.cds_start = t.c.cds_s;
+    out.cds_end = t.c.cds_e;
     if opts.numbers {
         if pre.exon {
             out.exon = t.numbers(true);
