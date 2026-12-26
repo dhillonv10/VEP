@@ -84,7 +84,9 @@ impl Warner {
                     }
                 }
                 if let Some(fh) = self.fh.as_mut() {
+                    // flushed as written, as Perl's: a process abort keeps them
                     let _ = fh.write_all(t.as_bytes());
+                    let _ = fh.flush();
                 }
                 if !self.quiet {
                     eprint!("{t}");

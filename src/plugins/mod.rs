@@ -30,6 +30,8 @@ mod localid;
 mod mutfunc;
 mod lof;
 mod denovo;
+mod utr;
+mod conservation;
 pub mod tabixdata;
 
 /// Everything a plugin may look at for one VariationFeatureOverlapAllele.
@@ -258,6 +260,8 @@ fn registry() -> Vec<(&'static str, Ctor)> {
     r.extend(mutfunc::registry());
     r.extend(lof::registry());
     r.extend(denovo::registry());
+    r.extend(utr::registry());
+    r.extend(conservation::registry());
     r
 }
 

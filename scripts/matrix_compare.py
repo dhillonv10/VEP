@@ -33,10 +33,21 @@ SET_KEYS = tuple(SET_SEPS)
 SET_RE = re.compile(r"\b(%s)=([^;\t]+)" % "|".join(SET_KEYS))
 
 
+# UTRAnnotator's 5UTR_annotation: a list of hashes, both Perl hash ordered
+UTR_RE = re.compile(r"\b(5UTR_annotation=)([^;\t|]+)")
+
+
 def set_norm(line):
     def f(m):
         sep = SET_SEPS[m.group(1)]
         return m.group(1) + "=" + sep.join(sorted(m.group(2).split(sep)))
+    if "KozakContext=" in line and not line.startswith("#"):
+        # in a VCF CSQ field the hashes are joined with &
+        cols = line.split("\t")
+        if len(cols) > 7:
+            cols[7] = re.sub(r"(?<=\|)([^|,;]*KozakContext=[^|,;]*)(?=\|)", lambda m: "&".join(sorted(":".join(sorted(x.split(":"))) for x in m.group(1).split("&"))), cols[7])
+            line = "\t".join(cols)
+    line = UTR_RE.sub(lambda m: m.group(1) + ",".join(sorted(":".join(sorted(x.split(":"))) for x in m.group(2).split(","))), line)
     return SET_RE.sub(f, line)
 
 
@@ -44,7 +55,17 @@ def load(path):
     if not os.path.exists(path):
         return None
     with open(path) as f:
-        return [set_norm(l.rstrip("\n")) for l in f if not DROP.match(l)]
+        lines = [set_norm(l.rstrip("\n")) for l in f if not DROP.match(l)]
+    # --tab: the 5UTR_annotation column
+    head = next((i for i, l in enumerate(lines) if l.startswith("#Uploaded_variation\t")), None)
+    if head is not None and "5UTR_annotation" in lines[head].split("\t"):
+        k = lines[head].split("\t").index("5UTR_annotation")
+        for i in range(head + 1, len(lines)):
+            c = lines[i].split("\t")
+            if len(c) > k and c[k] != "-":
+                c[k] = ",".join(sorted(":".join(sorted(x.split(":"))) for x in c[k].split(",")))
+                lines[i] = "\t".join(c)
+    return lines
 
 
 def json_set_norm(o):
@@ -191,7 +212,7 @@ def warnings(path):
         # Perl's @INC list in plugin load failures is install-specific
         c = Counter(re.sub(r" \(@INC contains: .*", "", l.rstrip("\n")) for l in f if "Parent entries" not in l)
     # Perl appends the source location to a die message without a newline
-    perl_loc = re.compile(r" at \S+\.pm line \d+(, <\S+> line \d+)?\.$")
+    perl_loc = re.compile(r" at \S+\.p[lm] line \d+(, <\S+> line \d+)?\.$")
     c = Counter({perl_loc.sub("", k): v for k, v in c.items()})
     # lists of Perl hash keys in messages
     c = Counter({re.sub(r"(individual IDs in PED file: )(\S+)", lambda m: m.group(1) + ",".join(sorted(m.group(2).split(","))), k): v for k, v in c.items()})

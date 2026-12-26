@@ -407,3 +407,24 @@ pl_mechpredict_json   | mixed21.vcf | --no_stats --json --plugin MechPredict,fil
 h_mechpredict         | mixed21.vcf | --no_stats --plugin MechPredict,file=plugins/mechpredict.tsv | h21
 pl_mechpredict_nofile | mixed21.vcf | --no_stats --plugin MechPredict
 pl_mechpredict_missing | mixed21.vcf | --no_stats --plugin MechPredict,file=plugins/none.tsv
+pl_utr                | plugins/utr_input.vcf | --no_stats --plugin UTRAnnotator,file=plugins/uorf_starts.txt
+pl_utr_nofile         | plugins/utr_input.vcf | --no_stats --plugin UTRAnnotator
+pl_utr_vcf            | plugins/utr_input.vcf | --no_stats --vcf --plugin UTRAnnotator,file=plugins/uorf_starts.txt
+pl_utr_json           | plugins/utr_input.vcf | --no_stats --json --plugin UTRAnnotator,file=plugins/uorf_starts.txt
+pl_utr_tab            | plugins/utr_input.vcf | --no_stats --tab --plugin UTRAnnotator,file=plugins/uorf_starts.txt
+pl_utr_overlap        | plugins/utr_input.vcf | --no_stats --plugin UTRAnnotator,file=plugins/uorf_starts.txt,max_overlap=1
+pl_utr_sv             | plugins/utr_sv.vcf    | --no_stats --plugin UTRAnnotator,file=plugins/uorf_starts.txt
+pl_utr_bad            | plugins/utr_input.vcf | --no_stats --plugin UTRAnnotator,file=plugins/uorf_bad.txt
+pl_utr_badchr         | plugins/utr_input.vcf | --no_stats --plugin UTRAnnotator,file=plugins/uorf_badchr.txt
+pl_utr_mixed          | mixed21.vcf           | --no_stats --plugin UTRAnnotator,file=plugins/uorf_starts.txt
+h_utr                 | plugins/utr_input.vcf | --no_stats --plugin UTRAnnotator,file=plugins/uorf_starts.txt | h21
+h_utr_nofa            | plugins/utr_input.vcf | --no_stats --plugin UTRAnnotator,file=plugins/uorf_starts.txt | h21_nofa
+pl_cons               | plugins/lof_input.vcf | --no_stats --plugin Conservation,plugins/loftee/gerp.bw
+pl_cons_max           | plugins/lof_input.vcf | --no_stats --plugin Conservation,plugins/loftee/gerp.bw,MAX
+pl_cons_chr           | mixed21.vcf | --no_stats --plugin Conservation,plugins/cons_chr21.bw,MAX
+pl_cons_score         | mixed21.vcf | --no_stats --vcf --plugin Conservation,custom/score.bw
+pl_cons_none          | mixed21.vcf | --no_stats --plugin Conservation
+pl_cons_ftp           | mixed21.vcf | --no_stats --plugin Conservation,mammals
+pl_cons_url           | mixed21.vcf | --no_stats --plugin Conservation,http://ftp.ensembl.org/pub/none.bw
+pl_cons_db            | mixed21.vcf | --no_stats --plugin Conservation,database,GERP_CONSERVATION_SCORE,mammals
+h_cons                | mixed21.vcf | --no_stats --plugin Conservation,plugins/loftee/gerp.bw | h21

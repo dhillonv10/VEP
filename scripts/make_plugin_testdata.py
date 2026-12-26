@@ -1298,7 +1298,10 @@ db.close()
 # LOFTEE's splice models come from a VEP_plugins/loftee checkout
 lp = os.path.join(out, "loftee")
 src = os.environ.get("VEP_PLUGINS")
-if src and os.path.isdir(os.path.join(src, "splice_data")):
+if os.path.exists(os.path.join(lp, ".done")) and not os.environ.get("REDO_LOF"):
+    # rebuilt only on request (REDO_LOF=1): runs in progress read these files
+    print("LoF data present: kept (REDO_LOF=1 rebuilds it)")
+elif src and os.path.isdir(os.path.join(src, "splice_data")):
     shutil.rmtree(lp, ignore_errors=True)
     os.makedirs(lp)
     for d in ["splice_data", "maxEntScan"]:
@@ -1427,6 +1430,7 @@ if src and os.path.isdir(os.path.join(src, "splice_data")):
         p0 = recs[len(recs) // 2][0]
         fh.write("21\t%d\tlofm\t%s\t%s,%s\t.\t.\t.\n" % (p0 + 1, chr21[p0:p0 + 3].upper(), chr21[p0].upper(), chr21[p0:p0 + 2].upper()))
     print("LoF input:", len(recs), "variants")
+    open(os.path.join(lp, ".done"), "w").close()
 else:
     print("VEP_PLUGINS not set (or no LOFTEE data in it): skipping LoF data")
 
@@ -1451,5 +1455,108 @@ with open(os.path.join(out, "mechpredict.tsv"), "w") as fh:
         if k % 17 == 5:
             vals = vals[:1]
         fh.write("%s\tP%05d\t%s\n" % (n, k, "\t".join(vals)))
+
+# --------------------------------------------------------- UTRAnnotator
+# variants in the 5' UTRs of coding transcripts (ATGs and stop codons
+# hit on purpose), and a uORF evidence file over some of their ATGs
+uex = {}
+for l in gzip.open(os.path.join(td, "chr21.sorted.gff3.gz"), "rt"):
+    f = l.rstrip("\n").split("\t")
+    if len(f) < 9 or l.startswith("#") or f[2] != "exon":
+        continue
+    a = dict(kv.split("=", 1) for kv in f[8].split(";") if "=" in kv)
+    uex.setdefault(a.get("Parent", "")[11:], []).append((int(f[3]), int(f[4])))
+ru = random.Random(123)
+urecs = set()
+evid = set()
+def u_snv(pos):
+    b = chr21[pos - 1].upper()
+    if b in "ACGT":
+        urecs.add((pos, b, ru.choice([x for x in "ACGT" if x != b])))
+def u_del(pos, n):
+    r0 = chr21[pos - 1:pos + n].upper()
+    if len(r0) == n + 1 and set(r0) <= set("ACGT"):
+        urecs.add((pos, r0, r0[0]))
+def u_ins(pos, n):
+    r0 = chr21[pos - 1].upper()
+    if r0 in "ACGT":
+        urecs.add((pos, r0, r0 + "".join(ru.choice("ACGT") for _ in range(n))))
+for k, tid in enumerate(sorted(cds)):
+    if k % 3 or tid not in uex:
+        continue
+    strand = tr_strand[tid]
+    cs, ce = min(s0 for s0, _ in cds[tid]), max(e0 for _, e0 in cds[tid])
+    # 5' UTR genomic positions in transcript order
+    ex = sorted(uex[tid], reverse=(strand == "-"))
+    pos = []
+    for s0, e0 in ex:
+        rng = range(s0, e0 + 1) if strand == "+" else range(e0, s0 - 1, -1)
+        for q in rng:
+            if (strand == "+" and q < cs) or (strand == "-" and q > ce):
+                pos.append(q)
+    if len(pos) < 6:
+        continue
+    seq = "".join(chr21[q - 1].upper() for q in pos)
+    if strand == "-":
+        seq = "".join({"A": "T", "C": "G", "G": "C", "T": "A"}.get(c, "N") for c in seq)
+    for i in range(len(seq) - 2):
+        cod = seq[i:i + 3]
+        if cod == "ATG" or cod in ("TAA", "TAG", "TGA"):
+            if cod == "ATG" and ru.random() < 0.5:
+                evid.add((pos[i], tid))
+            if ru.random() < 0.6:
+                j = i + ru.randint(0, 2)
+                u_snv(pos[j])
+            if ru.random() < 0.2:
+                lo = min(pos[i], pos[i + 2])
+                u_del(lo - ru.randint(1, 2), ru.choice([1, 2, 3, 4]))
+            if ru.random() < 0.15:
+                u_ins(min(pos[i], pos[i + 2]) + ru.randint(-1, 2), ru.choice([1, 2, 3]))
+    # creating ATGs: an "AT" or "TG" or "A.G" one change away
+    for i in range(len(seq) - 2):
+        if (seq[i:i + 2] == "AT" or seq[i + 1:i + 3] == "TG") and ru.random() < 0.08:
+            u_snv(pos[i + 2] if seq[i:i + 2] == "AT" else pos[i])
+    for _ in range(4):
+        q = ru.choice(pos)
+        r = ru.random()
+        if r < 0.5:
+            u_snv(q)
+        elif r < 0.75:
+            u_del(q, ru.choice([1, 2, 3, 5, 9]))
+        else:
+            u_ins(q, ru.choice([1, 2, 3, 4, 6]))
+urecs = sorted(urecs)
+with open(os.path.join(out, "utr_input.vcf"), "w") as fh:
+    fh.write("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
+    for n, (pos, r0, a0) in enumerate(urecs):
+        fh.write("21\t%d\tutr%d\t%s\t%s\t.\t.\t.\n" % (pos, n, r0, a0))
+    # a multi-allelic SNV/deletion and an SV over a 5' UTR
+    p0 = urecs[len(urecs) // 3][0]
+    fh.write("21\t%d\tutrm\t%s\t%s,%s\t.\t.\t.\n" % (p0, chr21[p0 - 1:p0 + 1].upper(), chr21[p0 - 1].upper(), "A" + chr21[p0].upper() if chr21[p0 - 1].upper() != "A" else "C" + chr21[p0].upper()))
+with open(os.path.join(out, "utr_sv.vcf"), "w") as fh:
+    fh.write("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
+    for n, (pos, r0, a0) in enumerate(urecs[::40]):
+        fh.write("21\t%d\tutrsv%d\t%s\t<DEL>\t.\t.\tSVTYPE=DEL;END=%d\n" % (pos, n, chr21[pos - 1].upper(), pos + 1 + n % 7))
+        fh.write("21\t%d\tutrdup%d\t%s\t<DUP>\t.\t.\tSVTYPE=DUP;END=%d\n" % (pos, n, chr21[pos - 1].upper(), pos + 3))
+with open(os.path.join(out, "uorf_starts.txt"), "w") as fh:
+    fh.write("chr\tpos\tgene\tstrand\ttype\tstop_pos\n")
+    for q, tid in sorted(evid):
+        fh.write("chr21\t%d\t%s\t%s\tuORF\t%d\n" % (q, tid, tr_strand[tid], q + 30))
+with open(os.path.join(out, "uorf_bad.txt"), "w") as fh:
+    fh.write("chr\tpos\tgene\tstrand\ttype\tstop_pos\nchr21\t12x\tG\t+\tuORF\t1\n")
+with open(os.path.join(out, "uorf_badchr.txt"), "w") as fh:
+    fh.write("chr\tpos\tgene\tstrand\ttype\tstop_pos\n21\t100\tG\t+\tuORF\t1\n")
+print("UTRAnnotator input:", len(urecs), "variants,", len(evid), "uORF starts")
+
+# ---------------------------------------------------------- Conservation
+# the LoF GERP scores under a "chr21" chromosome name
+if os.path.exists(os.path.join(out, "loftee", "gerp.bw")):
+    import pyBigWig
+    b = pyBigWig.open(os.path.join(out, "loftee", "gerp.bw"))
+    o = pyBigWig.open(os.path.join(out, "cons_chr21.bw"), "w")
+    o.addHeader([("chr21", b.chroms()["21"])])
+    iv = b.intervals("21")
+    o.addEntries(["chr21"] * len(iv), [x[0] for x in iv], ends=[x[1] for x in iv], values=[x[2] for x in iv])
+    o.close()
 
 print("plugin test data in", out)
