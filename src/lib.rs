@@ -17,6 +17,7 @@ pub mod json;
 pub mod of;
 pub mod perl;
 pub mod perlhash;
+pub mod http;
 pub mod plugins;
 pub mod regfeat;
 pub mod runner;

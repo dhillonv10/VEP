@@ -484,6 +484,9 @@ impl Paralogues {
         let cs = self.cache_src(st)?;
         let Some(vc) = &cs.var else { return Err("ERROR: could not get variants from VEP cache".into()) };
         let mut out = Vec::new();
+        if cs.tabix && (start - 1 < 0 || end + 1 < 0) {
+            return Err("You must specify a region in the format chr, chr:start or chr:start-end".into());
+        }
         if cs.tabix {
             let t = st.var_tabix.entry(chr.to_string()).or_insert_with(|| crate::tabix::Tabix::open(&cs.dir.dir.join(chr).join("all_vars.gz")).ok());
             let Some(t) = t else { return Ok(out) };
@@ -697,7 +700,7 @@ impl Plugin for Paralogues {
             return Out::Die("Can't locate object method \"translation_start\" via package \"Bio::EnsEMBL::Variation::RegulatoryFeatureVariation\"".into());
         };
         let (ts, te) = match p.tr {
-            Some((c, ti)) if p.hgvsp_calls.get() > 0 => crate::of::plugin_hgvs_translation_coords(p.vf, p.a, c, ti, p.oc, p.hgvsp_calls.get() - 1),
+            Some((c, ti)) if p.hgvsp_calls.get() > 0 && (p.a.r.translation_start.is_some() || p.a.r.hgvsp.is_some()) => crate::of::plugin_hgvs_translation_coords(p.vf, p.a, c, ti, p.oc, p.hgvsp_calls.get() - 1),
             _ => (p.a.r.translation_start, p.a.r.translation_end),
         };
         let (Some(ts), Some(te)) = (ts, te) else { return Out::none() };

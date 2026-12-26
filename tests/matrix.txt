@@ -489,3 +489,10 @@ pl_para_vcfbadcol     | plugins/paralogues/small.vcf | --no_stats --plugin Paral
 pl_para_vcfwarn       | plugins/paralogues/small.vcf | --no_stats --plugin Paralogues,paralogues=plugins/paralogues/paralogues.tsv.gz,vcf=plugins/paralogues/clinvar21.vcf.gz,clnsig=ignore | h21
 pl_para_nofile        | plugins/paralogues/small.vcf | --no_stats --plugin Paralogues,paralogues=plugins/paralogues/missing.tsv.gz | h21
 pl_para_gff           | plugins/paralogues/small.vcf | --no_stats --plugin Paralogues,paralogues=plugins/paralogues/paralogues.tsv.gz,vcf=plugins/paralogues/clinvar21.vcf.gz,clnsig_col=CLNSIG,clnsig=ignore
+# web-service plugins (live APIs: GeneBe, LOVD)
+pl_genebe             | plugins/rest/app.vcf | --no_stats --plugin GeneBe | h21
+pl_genebe_vcf         | plugins/rest/app.vcf | --no_stats --vcf --plugin GeneBe | h21
+pl_genebe_json        | plugins/rest/app.vcf | --no_stats --json --plugin GeneBe | h21
+pl_lovd               | plugins/rest/app.vcf | --no_stats --plugin LOVD | h21
+pl_lovd_tab           | plugins/rest/app.vcf | --no_stats --tab --plugin LOVD,x --plugin GeneBe,user=a | h21
+pl_nextprot_offline   | plugins/rest/app.vcf | --no_stats --plugin neXtProt | h21

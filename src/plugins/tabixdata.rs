@@ -267,6 +267,10 @@ impl<T: Rec> TabixSource<T> {
         }
         for (rs, re) in missing {
             let (rs, re) = (rs - self.expand_left, re + self.expand_right);
+            // Bio::DB::HTS::Tabix::query: "chr:-5-10" does not parse
+            if rs < 0 || re < 0 {
+                return Err("You must specify a region in the format chr, chr:start or chr:start-end".into());
+            }
             let mut data = Vec::new();
             for (i, f) in self.files.iter().enumerate() {
                 if file.is_some_and(|x| x != i) {
