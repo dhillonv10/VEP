@@ -110,6 +110,17 @@ pub struct OutCfg {
     pub up: i64,
     pub down: i64,
     pub no_stats: bool,
+    pub uniprot: bool,
+    pub domains: bool,
+    pub gene_phenotype: bool,
+    pub xref_refseq: bool,
+    pub refseq_or_merged: bool,
+    pub flag_gencode_primary: bool,
+    pub mirna: bool,
+    /// --sift / --polyphen mode (p, s or b)
+    pub sift: Option<String>,
+    pub polyphen: Option<String>,
+    pub polyphen_analysis: String,
 }
 
 pub const VCF_COLS: &[&str] = &[
@@ -216,6 +227,16 @@ impl OutCfg {
             hgvsp_use_prediction: cfg.on("hgvsp_use_prediction"),
             remove_hgvsp_version: cfg.on("remove_hgvsp_version"),
             keep_csq: cfg.on("keep_csq"),
+            uniprot: cfg.on("uniprot"),
+            domains: cfg.on("domains"),
+            gene_phenotype: cfg.on("gene_phenotype"),
+            xref_refseq: cfg.on("xref_refseq"),
+            refseq_or_merged: cfg.on("refseq") || cfg.on("merged"),
+            flag_gencode_primary: cfg.on("flag_gencode_primary"),
+            mirna: cfg.on("mirna"),
+            sift: cfg.s("sift").filter(|v| cfg.on("sift") && !v.is_empty()).map(|v| v.to_string()),
+            polyphen: cfg.s("polyphen").filter(|v| cfg.on("polyphen") && !v.is_empty()).map(|v| v.to_string()),
+            polyphen_analysis: cfg.str_or("polyphen_analysis", "humvar").to_string(),
             vcf_info_field: cfg.s("vcf_info_field").filter(|s| !s.is_empty()).unwrap_or("CSQ").to_string(),
             flag_fields: ff,
             fields,
@@ -503,10 +524,10 @@ fn annotate_sv_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
                     })
                     .collect();
                 // transcript_structural_variations is keyed by transcript
-                if let Some(p) = out.tvs.iter().position(|v| v.key == tr.id) {
+                if let Some(p) = out.tvs.iter().position(|v| v.key == tr.tv_key()) {
                     out.tvs.remove(p);
                 }
-                out.tvs.push(Vfo { key: tr.id.clone(), tr: Some(ti), alleles: anns, affects_cds });
+                out.tvs.push(Vfo { key: tr.tv_key(), tr: Some(ti), alleles: anns, affects_cds });
             }
         }
     }
@@ -635,7 +656,7 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
                 }
                 anns.push(Ann { tr: Some(ti), allele: seq.clone(), allele_number: *num, is_reference: *is_ref, r, shift, pick: false, vf_coords: None, mate: None });
             }
-            out.tvs.push(Vfo { key: tr.id.clone(), tr: Some(ti), alleles: anns, affects_cds });
+            out.tvs.push(Vfo { key: tr.tv_key(), tr: Some(ti), alleles: anns, affects_cds });
         }
     }
     out.tvs.sort_by(|a, b| a.key.cmp(&b.key));
@@ -1070,6 +1091,9 @@ pub fn vfoa_hash(
         }
         h.insert("Protein_position".into(), V::S(c));
     }
+    if a.r.coding && a.r.cds_position.is_some() {
+        add_sift_polyphen(&mut h, a, oc, tr);
+    }
     if let Some(x) = &a.r.hgvsc {
         h.insert("HGVSc".into(), V::S(x.clone()));
     }
@@ -1098,11 +1122,28 @@ fn base_transcript_hash(h: &mut Hash, a: &Ann, vf: &Vf, oc: &OutCfg, tr: &Transc
         h.insert("Gene".into(), V::S(g));
     }
     h.insert("STRAND".into(), V::S(tr.strand.to_string()));
+    let cache = tr.cache.as_deref();
+    if let Some(c) = cache {
+        let flags: Vec<String> = c.attribs.iter().filter(|(k, _)| k.starts_with("cds_")).map(|(k, _)| k.clone()).collect();
+        if !flags.is_empty() {
+            h.insert("FLAGS".into(), V::L(flags));
+        }
+    }
     if let Some(e) = &a.r.exon {
         h.insert("EXON".into(), V::S(e.clone()));
     }
     if let Some(i) = &a.r.intron {
         h.insert("INTRON".into(), V::S(i.clone()));
+    }
+    if oc.domains && a.r.coding {
+        if let (Some(c), Some(ts), Some(te)) = (cache, a.r.translation_start, a.r.translation_end) {
+            // overlap() on the raw (possibly inverted, for insertions) span
+            let d: Vec<String> =
+                c.protein_features.iter().filter(|f| f.start <= te && f.end >= ts).map(|f| f.label.clone()).collect();
+            if !d.is_empty() {
+                h.insert("DOMAINS".into(), V::L(d));
+            }
+        }
     }
     let cons_terms: Vec<String> = match h.get("Consequence") {
         Some(V::L(l)) => l.clone(),
@@ -1120,15 +1161,53 @@ fn base_transcript_hash(h: &mut Hash, a: &Ann, vf: &Vf, oc: &OutCfg, tr: &Transc
             let s = if oc.fmt == OutFmt::Vcf && !oc.no_escape { escape_ws(s) } else { s.clone() };
             h.insert("SYMBOL".into(), V::S(s));
         }
+        if let Some(c) = cache {
+            if let Some(s) = c.symbol_source.as_ref().filter(|s| s.as_str() != "-") {
+                h.insert("SYMBOL_SOURCE".into(), V::S(s.clone()));
+            }
+            if let Some(s) = c.hgnc_id.as_ref().filter(|s| s.as_str() != "-") {
+                h.insert("HGNC_ID".into(), V::S(s.clone()));
+            }
+        }
     }
-    if oc.ccds && !oc.vep_compat {
+    if oc.ccds && (!oc.vep_compat || cache.is_some()) {
         if let Some(c) = tr.ccds.as_ref().filter(|c| c.as_str() != "-") {
             h.insert("CCDS".into(), V::S(c.clone()));
         }
     }
+    let split_list = |v: &str| V::L(v.split(',').filter(|x| !x.is_empty()).map(|x| x.to_string()).collect());
+    if let Some(c) = cache {
+        if oc.xref_refseq {
+            if let Some(r) = c.refseq.as_ref().filter(|r| r.as_str() != "-") {
+                h.insert("RefSeq".into(), split_list(r));
+            }
+        }
+        if oc.refseq_or_merged {
+            let r: Vec<String> = c.attribs.iter().filter(|(k, _)| k.starts_with("rseq")).map(|(k, _)| k.clone()).collect();
+            if !r.is_empty() {
+                h.insert("REFSEQ_MATCH".into(), V::L(r));
+            }
+        }
+    }
     if oc.protein {
-        if let Some(p) = tr.coding.as_ref().and_then(|c| c.protein_id.clone()).filter(|p| p != "-") {
+        let p = match cache {
+            Some(c) => c.protein.clone(),
+            None => tr.coding.as_ref().and_then(|c| c.protein_id.clone()),
+        };
+        if let Some(p) = p.filter(|p| p != "-") {
             h.insert("ENSP".into(), V::S(p));
+        }
+    }
+    if let (true, Some(c)) = (oc.uniprot, cache) {
+        for (k, v) in [
+            ("SWISSPROT", &c.swissprot),
+            ("TREMBL", &c.trembl),
+            ("UNIPARC", &c.uniparc),
+            ("UNIPROT_ISOFORM", &c.uniprot_isoform),
+        ] {
+            if let Some(v) = v.as_ref().filter(|v| v.as_str() != "-") {
+                h.insert(k.into(), split_list(v));
+            }
         }
     }
     if oc.canonical && tr.canonical {
@@ -1137,22 +1216,146 @@ fn base_transcript_hash(h: &mut Hash, a: &Ann, vf: &Vf, oc: &OutCfg, tr: &Transc
     if oc.biotype && !tr.biotype.is_empty() {
         h.insert("BIOTYPE".into(), V::S(tr.biotype.clone()));
     }
-    h.insert("SOURCE".into(), V::S(tr.source.clone()));
+    match cache {
+        Some(c) => {
+            if let Some(s) = &c.source_cache {
+                h.insert("SOURCE".into(), V::S(s.clone()));
+            }
+        }
+        None => {
+            h.insert("SOURCE".into(), V::S(tr.source.clone()));
+        }
+    }
+    if let (true, Some(c)) = (oc.gene_phenotype, cache) {
+        if c.gene_phenotype {
+            h.insert("GENE_PHENO".into(), V::s("1"));
+        }
+    }
     let mut mane = Vec::new();
     if oc.mane_select && tr.mane_select {
+        if let Some(v) = cache.and_then(|c| c.attrib("MANE_Select")).filter(|v| perl_true(v)) {
+            h.insert("MANE_SELECT".into(), V::S(v.to_string()));
+        }
         mane.push("MANE_Select".to_string());
     }
     if oc.mane_plus_clinical && tr.mane_plus_clinical {
+        if let Some(v) = cache.and_then(|c| c.attrib("MANE_Plus_Clinical")).filter(|v| perl_true(v)) {
+            h.insert("MANE_PLUS_CLINICAL".into(), V::S(v.to_string()));
+        }
         mane.push("MANE_Plus_Clinical".to_string());
     }
     if !mane.is_empty() {
         h.insert("MANE".into(), V::L(mane));
+    }
+    if let (true, Some(c)) = (oc.flag_gencode_primary, cache) {
+        if c.has_attrib("gencode_primary") {
+            h.insert("GENCODE_PRIMARY".into(), V::s("1"));
+        }
     }
     if oc.tsl {
         if let Some(d) = tr.tsl.as_ref().and_then(|t| tsl_digits(&format!("tsl{t}"))) {
             h.insert("TSL".into(), V::S(d.to_string()));
         }
     }
+    if let (true, Some(c)) = (oc.appris, cache) {
+        if let Some(v) = c.attrib("appris").filter(|v| perl_true(v)) {
+            h.insert("APPRIS".into(), V::S(v.replacen("principal", "P", 1).replacen("alternative", "A", 1)));
+        }
+    }
+    if let (true, Some(c)) = (oc.mirna, cache) {
+        if tr.biotype == "miRNA" {
+            if let Some(v) = c.attrib("ncRNA") {
+                if let Some(m) = mirna_structure(v, a.r.cdna_start, a.r.cdna_end) {
+                    h.insert("miRNA".into(), V::L(m));
+                }
+            }
+        }
+    }
+}
+
+/// OutputFactory::add_sift_polyphen
+fn add_sift_polyphen(h: &mut Hash, a: &Ann, oc: &OutCfg, tr: &Transcript) {
+    let Some(c) = tr.cache.as_deref() else { return };
+    let pa = format!("polyphen_{}", oc.polyphen_analysis);
+    for (tool, opt, analysis) in [("SIFT", &oc.sift, "sift"), ("PolyPhen", &oc.polyphen, pa.as_str())] {
+        let Some(opt) = opt else { continue };
+        let o = opt.to_ascii_lowercase();
+        let (want_pred, want_score) = if o.starts_with('b') { (true, true) } else { (o.starts_with('p'), o.starts_with('s')) };
+        if !want_pred && !want_score {
+            continue;
+        }
+        // _protein_function_prediction
+        let Some(aa) = a.r.amino_acids.as_deref() else { continue };
+        let b = aa.as_bytes();
+        if !(b.len() == 3 && b[0].is_ascii_uppercase() && b[1] == b'/' && b[2].is_ascii_uppercase()) {
+            continue;
+        }
+        let alt = b[2] as char;
+        let Some(m) = c.predictions.get(analysis) else { continue };
+        let Some(pos) = a.r.translation_start else { continue };
+        let Some((pred, score)) = m.get(pos, alt) else { continue };
+        let mut v = String::new();
+        if want_pred {
+            v = pred.split_whitespace().collect::<Vec<_>>().join("_").replace("_-_", "_");
+        }
+        if want_score {
+            let sc = crate::perl::fmt_num(score);
+            v = if want_pred { format!("{v}({sc})") } else { sc };
+        }
+        h.insert(tool.into(), V::S(v));
+    }
+}
+
+fn perl_true(v: &str) -> bool {
+    !v.is_empty() && v != "0"
+}
+
+/// The miRNA field: which secondary-structure parts the variant's cDNA
+/// span touches (ncRNA attribute "start:end structure").
+fn mirna_structure(v: &str, cs: Option<i64>, ce: Option<i64>) -> Option<Vec<String>> {
+    let parts: Vec<&str> = v.split(|c: char| c.is_whitespace() || c == ':').collect();
+    let start: i64 = parts.first()?.parse().ok()?;
+    let end: i64 = parts.get(1)?.parse().ok()?;
+    let st = parts.get(2)?;
+    let (cs, ce) = (cs?, ce?);
+    if !st.contains(['(', '.', ')']) || start == 0 || end == 0 || cs == 0 || ce == 0 {
+        return None;
+    }
+    if !(cs.min(ce) <= end && cs.max(ce) >= start) {
+        return None;
+    }
+    let (cs, ce) = if cs > ce { (ce, cs) } else { (cs, ce) };
+    let mut chars: Vec<char> = Vec::new();
+    let b: Vec<char> = st.chars().collect();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        i += 1;
+        if !matches!(c, '.' | '(' | ')') {
+            continue;
+        }
+        let mut n = String::new();
+        while i < b.len() && b[i].is_ascii_digit() {
+            n.push(b[i]);
+            i += 1;
+        }
+        let k: usize = n.parse().ok().filter(|&x| x > 0).unwrap_or(1);
+        chars.extend(std::iter::repeat(c).take(k));
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for pos in cs..=ce {
+        let p = pos - start;
+        if p < 0 || p > chars.len() as i64 {
+            continue;
+        }
+        let Some(c) = chars.get(p as usize) else { continue };
+        let m = if *c == '.' { "miRNA_loop" } else { "miRNA_stem" };
+        if !seen.contains(&m) {
+            seen.push(m);
+        }
+    }
+    seen.sort();
+    Some(seen.into_iter().map(String::from).collect())
 }
 
 /// BaseStructuralVariationOverlapAllele_to_output_hash and the
@@ -1448,6 +1651,29 @@ fn json_vfoa(h: Hash) -> (String, Vec<String>, BTreeMap<String, J>) {
             m.remove(tool);
         }
     }
+    // fix domains: m/(\w+)\:(\w+)/ per label; a failed match leaves the
+    // previous label's captures in place, as Perl does
+    if let Some(J::A(ds)) = m.get("domains").cloned() {
+        static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let re = RE.get_or_init(|| regex::Regex::new(r"(\w+):(\w+)").unwrap());
+        let mut last: Option<(String, String)> = None;
+        let mut dom = Vec::new();
+        for d in ds {
+            let J::S(d) = d else { continue };
+            if let Some(c) = re.captures(&d) {
+                last = Some((c[1].to_string(), c[2].to_string()));
+            }
+            if let Some((db, name)) = &last {
+                if perl_true(db) && perl_true(name) {
+                    let mut o = BTreeMap::new();
+                    o.insert("db".to_string(), J::S(db.clone()));
+                    o.insert("name".to_string(), J::S(name.clone()));
+                    dom.push(J::O(o));
+                }
+            }
+        }
+        m.insert("domains".into(), J::A(dom));
+    }
     let cons: Vec<String> = match m.get("consequence") {
         Some(J::A(a)) => a.iter().filter_map(|x| if let J::S(s) = x { Some(s.clone()) } else { None }).collect(),
         _ => vec![],
@@ -1547,6 +1773,7 @@ pub struct HeaderInfo {
     pub full_command: String,
     pub input_headers: Vec<String>,
     pub version_data: Vec<(String, String)>,
+    pub cache_dir: Option<String>,
 }
 
 pub const VEP_VERSION: &str = "115.2";
@@ -1557,9 +1784,14 @@ pub fn tab_headers(oc: &OutCfg, info: &HeaderInfo) -> Vec<String> {
     let mut h = vec![
         format!("## ENSEMBL VARIANT EFFECT PREDICTOR v{VEP_VERSION}"),
         format!("## Output produced at {}", info.time),
+    ];
+    if let Some(d) = &info.cache_dir {
+        h.push(format!("## Using cache in {d}"));
+    }
+    h.extend([
         format!("## Using API version {API_VERSION}, DB version ?"),
         format!("## vep-rs version {}", env!("CARGO_PKG_VERSION")),
-    ];
+    ]);
     for (k, v) in &info.version_data {
         h.push(format!("## {k} version {v}"));
     }
@@ -1617,7 +1849,11 @@ pub fn vcf_headers(oc: &OutCfg, info: &HeaderInfo) -> Vec<String> {
         headers.push("##fileformat=VCFv4.1".into());
         col_heading = format!("#{}", ["CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO"].join("\t"));
     }
-    let mut v = format!("##VEP=\"v{VEP_VERSION}\" API=\"v{API_VERSION}\" time=\"{}\" vep-rs={}", info.time, env!("CARGO_PKG_VERSION"));
+    let mut v = format!("##VEP=\"v{VEP_VERSION}\" API=\"v{API_VERSION}\" time=\"{}\"", info.time);
+    if let Some(d) = &info.cache_dir {
+        v.push_str(&format!(" cache=\"{d}\""));
+    }
+    v.push_str(&format!(" vep-rs={}", env!("CARGO_PKG_VERSION")));
     for (k, val) in &info.version_data {
         v.push_str(&format!(" {k}=\"{val}\""));
     }

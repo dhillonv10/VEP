@@ -50,3 +50,10 @@ fmt_ensembl_json   | ens21.txt   | --no_stats --json --hgvs --variant_class
 fmt_region         | region21.txt | --no_stats --symbol --hgvs --variant_class
 fmt_region_vcf     | region21.txt | --no_stats --vcf --hgvs --spdi --hgvsg
 fmt_ensembl_min    | ens21.txt   | --no_stats --minimal --hgvs --check_ref
+cy_default         | yeast/yeast_syn.vcf | --no_stats | yeast
+cy_vcf             | yeast/yeast_syn.vcf | --no_stats --vcf --symbol --hgvs --protein --canonical --biotype --numbers --uniprot --tsl --appris --ccds --domains --sift b | yeast
+cy_everything      | yeast/yeast_syn.vcf | --no_stats --everything | yeast
+cy_json            | yeast/yeast_syn.vcf | --no_stats --json --everything | yeast
+cy_tab             | yeast/yeast_syn.vcf | --no_stats --tab --everything --total_length | yeast
+cy_nofasta         | yeast/yeast_syn.vcf | --no_stats --symbol --protein --sift b | yeast_nofa
+cy_stats           | yeast/yeast_syn.vcf | --stats_text --stats_file STATSFILE --symbol --sift b | yeast

@@ -22,13 +22,88 @@ pub fn comp(b: u8) -> u8 {
 }
 
 /// NCBI translation tables, codon index = 16*b1 + 4*b2 + b3 with T=0,C=1,A=2,G=3.
-const TABLE_1: &[u8; 64] = b"FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG";
-const TABLE_2: &[u8; 64] = b"FFLLSSSSYY**CCWWLLLLPPPPHHQQRRRRIIMMTTTTNNKKSS**VVVVAAAADDEEGGGG";
-const STARTS_1: &[u8; 64] = b"---M---------------M---------------M----------------------------";
-const STARTS_2: &[u8; 64] = b"--------------------------------MMMM---------------M------------";
+/// Bio::Tools::CodonTable @TABLES and @STARTS, by NCBI table id (unused ids empty).
+const TABLES: [&[u8]; 32] = [
+    b"FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG",
+    b"FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG",
+    b"FFLLSSSSYY**CCWWLLLLPPPPHHQQRRRRIIMMTTTTNNKKSS**VVVVAAAADDEEGGGG",
+    b"FFLLSSSSYY**CCWWTTTTPPPPHHQQRRRRIIMMTTTTNNKKSSRRVVVVAAAADDEEGGGG",
+    b"FFLLSSSSYY**CCWWLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG",
+    b"FFLLSSSSYY**CCWWLLLLPPPPHHQQRRRRIIMMTTTTNNKKSSSSVVVVAAAADDEEGGGG",
+    b"FFLLSSSSYYQQCC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG",
+    b"",
+    b"",
+    b"FFLLSSSSYY**CCWWLLLLPPPPHHQQRRRRIIIMTTTTNNNKSSSSVVVVAAAADDEEGGGG",
+    b"FFLLSSSSYY**CCCWLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG",
+    b"FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG",
+    b"FFLLSSSSYY**CC*WLLLSPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG",
+    b"FFLLSSSSYY**CCWWLLLLPPPPHHQQRRRRIIMMTTTTNNKKSSGGVVVVAAAADDEEGGGG",
+    b"FFLLSSSSYYY*CCWWLLLLPPPPHHQQRRRRIIIMTTTTNNNKSSSSVVVVAAAADDEEGGGG",
+    b"",
+    b"FFLLSSSSYY*LCC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG",
+    b"",
+    b"",
+    b"",
+    b"",
+    b"FFLLSSSSYY**CCWWLLLLPPPPHHQQRRRRIIMMTTTTNNNKSSSSVVVVAAAADDEEGGGG",
+    b"FFLLSS*SYY*LCC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG",
+    b"FF*LSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG",
+    b"FFLLSSSSYY**CCWWLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSSKVVVVAAAADDEEGGGG",
+    b"FFLLSSSSYY**CCGWLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG",
+    b"FFLLSSSSYY**CC*WLLLAPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG",
+    b"FFLLSSSSYYQQCCWWLLLAPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG",
+    b"FFLLSSSSYYQQCCWWLLLAPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG",
+    b"FFLLSSSSYYYYCC*WLLLAPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG",
+    b"FFLLSSSSYYEECC*WLLLAPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG",
+    b"FFLLSSSSYYEECCWWLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG",
+];
+const STARTS: [&[u8]; 32] = [
+    b"----------**--*--------------------M----------------------------",
+    b"---M------**--*----M---------------M----------------------------",
+    b"----------**--------------------MMMM----------**---M------------",
+    b"----------**----------------------MM----------------------------",
+    b"--MM------**-------M------------MMMM---------------M------------",
+    b"---M------**--------------------MMMM---------------M------------",
+    b"--------------*--------------------M----------------------------",
+    b"",
+    b"",
+    b"----------**-----------------------M---------------M------------",
+    b"----------**-----------------------M----------------------------",
+    b"---M------**--*----M------------MMMM---------------M------------",
+    b"----------**--*----M---------------M----------------------------",
+    b"---M------**----------------------MM---------------M------------",
+    b"-----------*-----------------------M----------------------------",
+    b"",
+    b"----------*---*--------------------M----------------------------",
+    b"",
+    b"",
+    b"",
+    b"",
+    b"----------**-----------------------M---------------M------------",
+    b"------*---*---*--------------------M----------------------------",
+    b"--*-------**--*-----------------M--M---------------M------------",
+    b"---M------**-------M---------------M---------------M------------",
+    b"---M------**-----------------------M---------------M------------",
+    b"----------**--*----M---------------M----------------------------",
+    b"--------------*--------------------M----------------------------",
+    b"----------**--*--------------------M----------------------------",
+    b"--------------*--------------------M----------------------------",
+    b"--------------*--------------------M----------------------------",
+    b"----------**-----------------------M----------------------------",
+];
 
-fn table(id: u8) -> &'static [u8; 64] {
-    if id == 2 { TABLE_2 } else { TABLE_1 }
+/// BioPerl falls back to the standard table for ids it does not know.
+fn table_id(id: u8) -> usize {
+    let i = id as usize;
+    if i < TABLES.len() && TABLES[i].len() == 64 { i } else { 1 }
+}
+
+fn table(id: u8) -> &'static [u8] {
+    TABLES[table_id(id)]
+}
+
+fn starts(id: u8) -> &'static [u8] {
+    STARTS[table_id(id)]
 }
 
 fn base_idx(b: u8) -> Option<usize> {
@@ -116,7 +191,7 @@ pub fn is_start_codon(id: u8, c: &str) -> bool {
     if c.len() != 3 {
         return false;
     }
-    let starts = if id == 2 { STARTS_2 } else { STARTS_1 };
+    let starts = starts(id);
     for &a in expand(c[0]) {
         for &b in expand(c[1]) {
             for &d in expand(c[2]) {

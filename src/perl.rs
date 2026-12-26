@@ -84,3 +84,28 @@ mod tests {
         assert!(num("Inf") > 1e300);
     }
 }
+
+/// Perl's default stringification of a floating point number (`%.15g`).
+pub fn fmt_num(f: f64) -> String {
+    if f.is_nan() {
+        return "NaN".into();
+    }
+    if f.is_infinite() {
+        return if f > 0.0 { "Inf".into() } else { "-Inf".into() };
+    }
+    if f == f.trunc() && f.abs() < 1e15 {
+        return format!("{}", f as i64);
+    }
+    // %.15g
+    let e = f.abs().log10().floor() as i32;
+    if !(-5..15).contains(&e) {
+        let s = format!("{:.14e}", f);
+        let (m, ex) = s.split_once('e').unwrap();
+        let m = if m.contains('.') { m.trim_end_matches('0').trim_end_matches('.') } else { m };
+        let ex: i32 = ex.parse().unwrap();
+        format!("{m}e{}{:02}", if ex < 0 { '-' } else { '+' }, ex.abs())
+    } else {
+        let s = format!("{:.*}", (14 - e).max(0) as usize, f);
+        if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
+    }
+}

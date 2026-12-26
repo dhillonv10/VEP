@@ -435,6 +435,7 @@ fn build_transcript(
         codon_table,
         first_exon_phase: -1,
         length: 0,
+        cache: None,
     };
     t.finalise();
 

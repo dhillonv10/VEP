@@ -65,6 +65,8 @@ pub struct Transcript {
     pub first_exon_phase: i32,
     /// Spliced (cDNA) length.
     pub length: i64,
+    /// Fields only VEP cache transcripts carry.
+    pub cache: Option<std::sync::Arc<crate::cache::CacheInfo>>,
 }
 
 pub fn versioned(id: &str, version: Option<&str>) -> String {
@@ -131,6 +133,14 @@ impl Transcript {
                 self.has_frameshift_intron = true;
             }
             self.introns.push(Intron { start: s, end: e, frameshift: fs, number: i + 1 });
+        }
+    }
+
+    /// BaseVariationFeature::_get_transcript_key (stable_id_dbID).
+    pub fn tv_key(&self) -> String {
+        match self.cache.as_ref().map(|c| c.db_id).filter(|&d| d != 0) {
+            Some(d) => format!("{}_{}", self.id, d),
+            None => self.id.clone(),
         }
     }
 
@@ -297,6 +307,20 @@ impl Transcript {
             seqs.peptide = translate_transcript(self.codon_table, &t);
             seqs.translateable = t;
         }
+        if let Some(c) = &self.cache {
+            // the cache's _variation_effect_feature_cache wins over sequence
+            // derived from the genome
+            if self.coding.is_some() {
+                if let Some(t) = &c.translateable_seq {
+                    seqs.translateable = t.clone();
+                }
+                if c.peptide.is_some() {
+                    seqs.peptide = c.peptide.clone();
+                }
+            }
+            seqs.five_utr = c.five_prime_utr.clone().filter(|s| !s.is_empty());
+            seqs.three_utr = c.three_prime_utr.clone().filter(|s| !s.is_empty());
+        }
         seqs
     }
 }
@@ -311,7 +335,7 @@ mod tests {
             biotype: "protein_coding".into(), gene_id: None, gene_version: None, symbol: None,
             canonical: false, mane_select: false, mane_plus_clinical: false, tsl: None, ccds: None,
             source: String::new(), exons: vec![], introns: vec![], coding: None,
-            has_frameshift_intron: false, codon_table: 1, first_exon_phase: -1, length: 0,
+            has_frameshift_intron: false, codon_table: 1, first_exon_phase: -1, length: 0, cache: None,
         };
         let ex = [(100, 199), (300, 400)];
         t.exons = ex.iter().map(|&(s, e)| Exon { start: s, end: e, phase: -1, cdna_start: 0, cdna_end: 0 }).collect();

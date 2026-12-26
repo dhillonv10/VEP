@@ -321,6 +321,120 @@ pub struct Runner {
     cur_seq: Option<(String, Arc<Vec<u8>>)>,
     /// Last mate chromosome sequence loaded for breakend transcripts.
     mate_seq: Option<(String, Arc<Vec<u8>>)>,
+    cache: Option<CacheState>,
+}
+
+/// The resident part of a VEP cache.
+struct CacheState {
+    dir: crate::cache::CacheDir,
+    /// chromosome -> region index -> transcripts (file order)
+    loaded: HashMap<String, std::collections::BTreeMap<i64, Vec<Transcript>>>,
+    filter: Option<crate::filter::FilterSet>,
+    gencode_basic: bool,
+    gencode_primary: bool,
+    source_type: String,
+    all_refseq: bool,
+}
+
+impl CacheState {
+    fn new(dir: crate::cache::CacheDir, cfg: &Config) -> Result<CacheState, String> {
+        let tf = cfg.list("transcript_filter");
+        let filter = if tf.is_empty() { None } else { Some(crate::filter::FilterSet::new(&tf)?) };
+        let source_type = if cfg.on("merged") {
+            "merged"
+        } else if cfg.on("refseq") {
+            "refseq"
+        } else {
+            "ensembl"
+        };
+        Ok(CacheState {
+            dir,
+            loaded: HashMap::new(),
+            filter,
+            gencode_basic: cfg.on("gencode_basic"),
+            gencode_primary: cfg.on("gencode_primary"),
+            source_type: source_type.to_string(),
+            all_refseq: cfg.on("all_refseq"),
+        })
+    }
+
+    /// AnnotationType::Transcript::filter_transcript and --transcript_filter.
+    fn filter(&self, trs: Vec<Transcript>) -> Result<Vec<Transcript>, String> {
+        let mut out = Vec::with_capacity(trs.len());
+        for t in trs {
+            let c = t.cache.as_ref().unwrap();
+            if self.gencode_basic && !c.has_attrib("gencode_basic") {
+                continue;
+            }
+            if self.gencode_primary && !c.has_attrib("gencode_primary") {
+                continue;
+            }
+            if !self.all_refseq
+                && (self.source_type == "refseq"
+                    || (self.source_type == "merged" && c.source_cache.as_deref() == Some("RefSeq")))
+            {
+                let id = &t.id;
+                let rs = regex_like_refseq(id)
+                    || (t.chrom == "MT" && mt_refseq_id(id))
+                    || c.display_xref.as_deref().is_some_and(|d| regex_like_refseq(d) || (d.len() == 4 && d.bytes().all(|b| b.is_ascii_digit())));
+                if !rs {
+                    continue;
+                }
+            }
+            if let Some(f) = &self.filter {
+                if !f.passes(&crate::filter::transcript_record(&t))? {
+                    continue;
+                }
+            }
+            out.push(t);
+        }
+        Ok(out)
+    }
+}
+
+/// /^[A-Z]{2}\_\d+/
+fn regex_like_refseq(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 4 && b[0].is_ascii_uppercase() && b[1].is_ascii_uppercase() && b[2] == b'_' && b[3].is_ascii_digit()
+}
+
+/// /^\d{4}$|^(rna-)?[A-Z0-9]{3,}$/
+fn mt_refseq_id(s: &str) -> bool {
+    if s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    let r = s.strip_prefix("rna-").unwrap_or(s);
+    r.len() >= 3 && r.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+}
+
+/// AnnotationType::Transcript::merge_features: one copy of each transcript
+/// (by dbID), HGNC ids shared across transcripts of a symbol, and for
+/// RefSeq/merged caches one transcript per stable id.
+fn merge_features(trs: Vec<Transcript>) -> Vec<Transcript> {
+    let mut seen = HashSet::new();
+    let mut hgnc: HashMap<String, String> = HashMap::new();
+    let mut out = Vec::new();
+    for t in trs {
+        let c = t.cache.as_ref().unwrap();
+        if !seen.insert(c.db_id) {
+            continue;
+        }
+        if let (Some(s), Some(h)) = (&t.symbol, &c.hgnc_id) {
+            hgnc.insert(s.clone(), h.clone());
+        }
+        out.push(t);
+    }
+    for t in out.iter_mut() {
+        if let Some(h) = t.symbol.as_ref().and_then(|s| hgnc.get(s)) {
+            let c = t.cache.as_ref().unwrap();
+            if c.hgnc_id.as_ref() != Some(h) {
+                let mut nc = (**c).clone();
+                nc.hgnc_id = Some(h.clone());
+                t.cache = Some(Arc::new(nc));
+            }
+        }
+    }
+    out
 }
 
 impl Runner {
@@ -333,8 +447,54 @@ impl Runner {
         if cfg.on("database") {
             return Err("ERROR: --database (live Ensembl MySQL) is not available in this build yet; use --gff/--gtf with --fasta".into());
         }
+        let mut cache: Option<CacheState> = None;
         if cfg.on("cache") {
-            return Err("ERROR: the VEP cache reader is not available in this build yet; use --gff/--gtf with --fasta".into());
+            let root = cfg.s("dir_cache").or(cfg.s("dir")).unwrap_or(".").to_string();
+            let cd = crate::cache::CacheDir::open(&crate::cache::CacheOpts {
+                root_dir: root,
+                species: cfg.s("species").unwrap_or("homo_sapiens").to_string(),
+                cache_version: cfg.s("cache_version").or(cfg.s("db_version")).unwrap_or(of::API_VERSION).to_string(),
+                assembly: cfg.s("assembly").map(|s| s.to_string()),
+                refseq: cfg.on("refseq"),
+                merged: cfg.on("merged"),
+            })?;
+            if let Some(a) = &cd.assembly {
+                if cfg.s("assembly").is_none() {
+                    cfg.set("assembly", a);
+                }
+            }
+            if cfg.s("fasta").is_none() && !cfg.on("no_fasta") {
+                if let Some(f) = cd.fasta() {
+                    cfg.set("fasta", &f.to_string_lossy());
+                    if cfg.on("verbose") {
+                        eprintln!("Auto-detected FASTA file in cache directory");
+                    }
+                }
+            }
+            if cfg.s("synonyms").is_none() {
+                if let Some(f) = cd.synonyms_file() {
+                    cfg.set("synonyms", &f.to_string_lossy());
+                }
+            }
+            // check_sift_polyphen
+            for (tool, lc) in [("SIFT", "sift"), ("PolyPhen", "polyphen")] {
+                if cfg.on(lc) && cd.info.get(lc).map(|v| v.is_empty() || v == "0").unwrap_or(true) {
+                    if cfg.on("everything") || cfg.on("safe") {
+                        if !cfg.on("quiet") {
+                            eprintln!("{} - INFO: disabling {tool}", get_time());
+                        }
+                        cfg.set(lc, "0");
+                    } else {
+                        return Err(format!("ERROR: {tool} not available\n"));
+                    }
+                }
+            }
+            if cfg.on("af_gnomad") && !cfg.on("everything") && cfg.on("check_existing") && !cd.variation_cols.is_empty()
+                && !cd.variation_cols.iter().any(|c| c == "gnomADe")
+            {
+                return Err("ERROR: gnomAD data is not available in this cache\n".into());
+            }
+            cache = Some(CacheState::new(cd, &cfg)?);
         }
         let compat = cfg.on("gff_vep_compat");
         // annotation sources
@@ -395,6 +555,12 @@ impl Runner {
         let mut by_chrom: HashMap<String, Vec<Transcript>> = HashMap::new();
         for t in all_trs {
             by_chrom.entry(t.chrom.clone()).or_default().push(t);
+        }
+        if let Some(c) = &cache {
+            for ch in &c.dir.valid_chromosomes {
+                valid_chroms.insert(ch.clone());
+                by_chrom.entry(ch.clone()).or_default();
+            }
         }
         let chroms = by_chrom
             .into_iter()
@@ -468,7 +634,83 @@ impl Runner {
             max_sv_size,
             cur_seq: None,
             mate_seq: None,
+            cache,
         })
+    }
+
+    /// get_output_header_info version_data, sorted by key.
+    fn version_data(&self) -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = Vec::new();
+        if let Some(c) = &self.cache {
+            for (k, val) in &c.dir.version_data {
+                if !v.iter().any(|(x, _)| x == k) {
+                    v.push((k.clone(), val.clone()));
+                }
+            }
+        }
+        v.sort();
+        v
+    }
+
+    /// AnnotationSource::get_all_features_by_InputBuffer for the cache:
+    /// make the transcripts of every cache region this buffer touches
+    /// resident, dropping the others (clean_cache).
+    fn load_cache_regions(&mut self, vfs: &[Vf]) -> Result<(), String> {
+        if self.cache.is_none() {
+            return Ok(());
+        }
+        let ud = self.oc.up.max(self.oc.down);
+        let keys: Vec<(Option<String>, i64, i64)> = vfs
+            .iter()
+            .filter(|v| !v.vep_skip)
+            .flat_map(|vf| {
+                let mut v = vec![(self.chrom_key(&vf.chr), vf.start, vf.end)];
+                for b in of::sv_breakends(vf) {
+                    v.push((self.chrom_key(&b.chr), b.pos, b.pos));
+                }
+                v
+            })
+            .collect();
+        let cache = self.cache.as_mut().unwrap();
+        let mut want: HashMap<String, Vec<i64>> = HashMap::new();
+        for (k, s, e) in keys {
+            let Some(k) = k else { continue };
+            let w = want.entry(k).or_default();
+            for r in cache.dir.regions(s, e, ud) {
+                if !w.contains(&r) {
+                    w.push(r);
+                }
+            }
+        }
+        // clean_cache
+        let mut changed: HashSet<String> = HashSet::new();
+        for (chr, regs) in cache.loaded.iter_mut() {
+            let keep = want.get(chr);
+            let before = regs.len();
+            regs.retain(|r, _| keep.is_some_and(|k| k.contains(r)));
+            if regs.len() != before {
+                changed.insert(chr.clone());
+            }
+        }
+        for (chr, regs) in &want {
+            for &r in regs {
+                let have = cache.loaded.get(chr).is_some_and(|m| m.contains_key(&r));
+                if !have {
+                    let trs = cache.dir.load_region(chr, r)?;
+                    let trs = cache.filter(trs)?;
+                    cache.loaded.entry(chr.clone()).or_default().insert(r, trs);
+                    changed.insert(chr.clone());
+                }
+            }
+        }
+        for chr in changed {
+            let regs = cache.loaded.get(&chr);
+            let trs = merge_features(regs.map(|m| m.values().flatten().cloned().collect()).unwrap_or_default());
+            let index = ChromIndex::new(trs);
+            let n = index.transcripts.len();
+            self.chroms.insert(chr, ChromData { index, seqs: (0..n).map(|_| OnceLock::new()).collect() });
+        }
+        Ok(())
     }
 
     fn have_chr(&self, vf: &mut Vf) -> bool {
@@ -915,13 +1157,18 @@ impl Runner {
                 run_time: t0.elapsed().as_secs(),
                 input: input_file.clone().unwrap_or_default(),
                 output: out_name.clone(),
-                sources: self.sources.iter().map(|s| format!("Custom: {} ({})", s.file, s.typ)).collect(),
+                sources: self
+                    .cache
+                    .iter()
+                    .map(|c| format!("Cache: <kbd>{}</kbd>", c.dir.dir.display()))
+                    .chain(self.sources.iter().map(|s| format!("Custom: {} ({})", s.file, s.typ)))
+                    .collect(),
                 lines_read: parser.line_number as u64,
                 chr_lengths: self.genome.as_ref().map(|g| g.lengths()).unwrap_or_default(),
                 sift: self.cfg.on("sift"),
                 polyphen: self.cfg.on("polyphen"),
                 regulatory: self.cfg.on("regulatory"),
-                version_data: vec![],
+                version_data: self.version_data(),
             };
             let root = self.cfg.s("stats_file").map(|s| s.to_string()).unwrap_or_else(|| format!("{out_name}_summary"));
             for (typ, on) in [("txt", self.cfg.on("stats_text")), ("html", self.cfg.on("stats_html"))] {
@@ -950,7 +1197,13 @@ impl Runner {
     }
 
     fn write_header(&self, out: &mut Box<dyn Write>, parser: &InputParser, time: &str, cmd: &str) -> Result<(), String> {
-        let info = HeaderInfo { time: time.to_string(), full_command: cmd.to_string(), input_headers: parser.headers.clone(), version_data: vec![] };
+        let info = HeaderInfo {
+            time: time.to_string(),
+            full_command: cmd.to_string(),
+            input_headers: parser.headers.clone(),
+            version_data: self.version_data(),
+            cache_dir: self.cache.as_ref().map(|c| c.dir.dir.display().to_string()),
+        };
         let lines = match self.oc.fmt {
             OutFmt::Json => vec![],
             OutFmt::Vcf => of::vcf_headers(&self.oc, &info),
@@ -1024,6 +1277,7 @@ impl Runner {
 
     fn process_buffer(&mut self, vfs: Vec<Vf>, out: &mut Box<dyn Write>) -> Result<(), String> {
         let (mut vfs, rejoin) = if self.oc.minimal { self.split_variants(vfs) } else { (vfs, false) };
+        self.load_cache_regions(&vfs)?;
         let chr = vfs[0].chr.clone();
         let key = self.chrom_key(&chr);
         let seq = self.chrom_seq(&chr);

@@ -347,6 +347,11 @@ pub struct TvaOut {
     pub within_cds: bool,
     /// Unshifted translation start (for run statistics).
     pub translation_start: Option<i64>,
+    pub translation_end: Option<i64>,
+    pub cdna_start: Option<i64>,
+    pub cdna_end: Option<i64>,
+    /// _pre_consequence_predicates coding
+    pub coding: bool,
 }
 
 pub fn format_coords(s: Option<i64>, e: Option<i64>) -> String {
@@ -1558,7 +1563,11 @@ pub fn annotate(
     let pre = &t.pre;
     if pre.coding {
         out.translation_start = t.c.tl_s;
+        out.translation_end = t.c.tl_e;
     }
+    out.coding = pre.coding;
+    out.cdna_start = t.c.cdna_s;
+    out.cdna_end = t.c.cdna_e;
     if opts.numbers {
         if pre.exon {
             out.exon = t.numbers(true);

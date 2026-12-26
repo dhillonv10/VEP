@@ -1,6 +1,7 @@
 //! vep-rs: a Rust port of the Ensembl Variant Effect Predictor (VEP 115).
 
 pub mod annotation;
+pub mod cache;
 pub mod config;
 pub mod constants;
 pub mod effects;
@@ -14,6 +15,7 @@ pub mod perl;
 pub mod runner;
 pub mod seq;
 pub mod stats;
+pub mod storable;
 pub mod transcript;
 pub mod variant;
 pub mod vcf;

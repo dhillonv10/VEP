@@ -23,7 +23,7 @@ UNORDERED = {"pick_allele", "per_gene", "pick_allele_gene", "individual", "indiv
 DROP = re.compile(
     r"^(## Output produced at|## Using API version|## VEP command-line|##VEP-command-line|##VEP=|"
     r"## ensembl|## vep-rs|## BioPerl|## HGNC|## sift|## polyphen|## gencode|## genebuild|## assembly|"
-    r"## regbuild|## COSMIC|## ClinVar|## dbSNP|## 1000genomes|## gnomAD|## COSMIC)"
+    r"## regbuild|## COSMIC|## ClinVar|## dbSNP|## 1000genomes|## gnomAD|## COSMIC|## Using cache in)"
 )
 
 

@@ -13,3 +13,18 @@ if [ ! -f clinvar21.vcf ]; then
 fi
 [ -f synthetic21.vcf ] || python3 ../scripts/make_synthetic.py chr21.fa Homo_sapiens.GRCh38.115.chromosome.21.gff3.gz synthetic21.vcf 42
 echo "test data ready in $(pwd)"
+
+# Yeast VEP cache (same on-disk format as the human cache, 58 MB) for the
+# cache-mode parity tests.
+mkdir -p yeast && cd yeast
+CBASE=$BASE/variation/indexed_vep_cache
+[ -d saccharomyces_cerevisiae/115_R64-1-1 ] || curl -fsSL $CBASE/saccharomyces_cerevisiae_vep_115_R64-1-1.tar.gz | tar xz
+[ -f genome.fa ] || curl -fsSL $BASE/fasta/saccharomyces_cerevisiae/dna/Saccharomyces_cerevisiae.R64-1-1.dna.toplevel.fa.gz | zcat > genome.fa
+[ -f yeast.gff3.gz ] || curl -fsSL -o yeast.gff3.gz $BASE/gff3/saccharomyces_cerevisiae/Saccharomyces_cerevisiae.R64-1-1.115.gff3.gz
+if [ ! -f yeast_syn.vcf ]; then
+  python3 ../../scripts/make_synthetic.py genome.fa yeast.gff3.gz all_syn.vcf 7
+  # a 3000-record sample keeps real VEP runs short
+  (grep '^#' all_syn.vcf; grep -v '^#' all_syn.vcf | awk 'NR % 5 == 0') > yeast_syn.vcf
+fi
+cd ..
+echo "yeast cache ready in $(pwd)/yeast"

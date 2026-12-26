@@ -444,6 +444,12 @@ pub fn transcript_record(tr: &crate::transcript::Transcript) -> Data {
         d.insert(k.to_string(), v);
     };
     let opaque = |class: &str| Some(format!("{class}=HASH(0x0)"));
+    if let Some(c) = &tr.cache {
+        for (k, v) in &c.members {
+            put(k, v.clone());
+        }
+        return d;
+    }
     put("stable_id", Some(tr.id.clone()));
     put("version", tr.version.clone());
     put("biotype", Some(tr.biotype.clone()));
