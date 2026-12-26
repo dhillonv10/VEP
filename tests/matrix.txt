@@ -341,3 +341,29 @@ pl_postgap_badcol   | tiny.vcf | --no_stats --plugin PostGAP,plugins/postgap.txt
 pl_postgap_nohead   | tiny.vcf | --no_stats --plugin PostGAP,plugins/postgap_nohead.txt.gz
 pl_postgap_nofile   | tiny.vcf | --no_stats --plugin PostGAP,plugins/none.txt.gz
 pl_gxa              | tiny.vcf | --no_stats --plugin GXA
+pl_polyphen_sift        | mixed21.vcf | --no_stats --plugin PolyPhen_SIFT,db=plugins/homo_sapiens.PolyPhen_SIFT.db
+pl_polyphen_sift_dir    | mixed21.vcf | --no_stats --tab --plugin PolyPhen_SIFT,dir=plugins
+pl_polyphen_sift_modes  | mixed21.vcf | --no_stats --plugin PolyPhen_SIFT,db=plugins/homo_sapiens.PolyPhen_SIFT.db,sift=p,polyphen=s,humdiv=o
+pl_polyphen_sift_off    | tiny.vcf | --no_stats --plugin PolyPhen_SIFT,db=plugins/homo_sapiens.PolyPhen_SIFT.db,sift=o,polyphen=o,humdiv=o
+h_polyphen_sift         | mixed21.vcf | --no_stats --plugin PolyPhen_SIFT,db=plugins/homo_sapiens.PolyPhen_SIFT.db | h21
+h_polyphen_sift_vep     | mixed21.vcf | --no_stats --sift b --polyphen b --plugin PolyPhen_SIFT,db=plugins/homo_sapiens.PolyPhen_SIFT.db | h21
+h_polyphen_sift_humdiv  | mixed21.vcf | --no_stats --polyphen p --humdiv --plugin PolyPhen_SIFT,db=plugins/homo_sapiens.PolyPhen_SIFT.db,sift=s | h21
+h_polyphen_sift_json    | mixed21.vcf | --no_stats --json --plugin PolyPhen_SIFT,db=plugins/homo_sapiens.PolyPhen_SIFT.db | h21
+pl_polyphen_sift_nodb   | tiny.vcf | --no_stats --plugin PolyPhen_SIFT,db=plugins/none.db
+pl_polyphen_sift_create | tiny.vcf | --no_stats --plugin PolyPhen_SIFT,create_db=1,db=RUNDIR/new.db
+pl_polyphen_sift_exists | tiny.vcf | --no_stats --plugin PolyPhen_SIFT,create_db=1,db=plugins/homo_sapiens.PolyPhen_SIFT.db
+pl_polyphen_sift_vep    | mixed21.vcf | --no_stats --sift b --polyphen s --plugin PolyPhen_SIFT,db=plugins/homo_sapiens.PolyPhen_SIFT.db
+pl_localid            | plugins/localid_ids.txt | --no_stats --plugin LocalID,db=plugins/localid.sqlite3
+pl_localid_vcf        | plugins/localid_ids.txt | --no_stats --format id --vcf --plugin LocalID,db=plugins/localid.sqlite3
+pl_localid_minimal    | plugins/localid_ids.txt | --no_stats --minimal --allele_number --plugin LocalID,db=plugins/localid.sqlite3
+pl_localid_dir        | plugins/localid_ids.txt | --no_stats --assembly GRCh38 --plugin LocalID,dir=plugins
+pl_localid_noasm      | plugins/localid_ids.txt | --no_stats --plugin LocalID
+pl_localid_nodb       | plugins/localid_ids.txt | --no_stats --plugin LocalID,db=plugins/none.sqlite3
+pl_localid_exists     | plugins/localid_ids.txt | --no_stats --plugin LocalID,db=plugins/localid.sqlite3,create_db=1
+h_localid_create      | plugins/localid_cache_ids.txt | --no_stats --assembly GRCh38 --plugin LocalID,create_db=1,from_cache=1,db=RUNDIR/ids.sqlite3 | h21
+h_localid_create_dir  | plugins/localid_cache_ids.txt | --no_stats --quiet --plugin LocalID,create_db=1,from_cache=hcache/homo_sapiens/115_GRCh38,db=RUNDIR/ids.sqlite3 | h21
+pl_id_offline         | plugins/localid_ids.txt | --no_stats
+pl_hgvs_offline       | plugins/input_hgvs.txt | --no_stats
+pl_spdi_offline       | plugins/input_spdi.txt | --no_stats
+pl_caid_offline       | plugins/input_caid.txt | --no_stats
+pl_caid_format        | plugins/input_caid.txt | --no_stats --format caid

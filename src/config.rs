@@ -216,7 +216,7 @@ fn option_sets() -> Vec<(Vec<&'static str>, Vec<(&'static str, &'static str)>)> 
 }
 
 const VALID: &[(&str, &[&str])] = &[
-    ("format", &["ensembl", "vcf", "hgvs", "id", "spdi", "region", "guess", "caid"]),
+    ("format", &["ensembl", "vcf", "hgvs", "id", "spdi", "region", "guess"]),
     ("terms", &["SO", "display", "NCBI"]),
     ("sift", &["s", "p", "b"]),
     ("polyphen", &["s", "p", "b"]),
@@ -802,7 +802,7 @@ impl Config {
             };
             for v in vals {
                 if !valid.contains(&v.as_str()) {
-                    return Err(format!("\"{v}\" is not a valid value for --{flag}\nValid values: {}", valid.join(", ")));
+                    return Err(format!("ERROR: \"{v}\" is not a valid value for --{flag}\nValid values: {}", valid.join(", ")));
                 }
             }
         }

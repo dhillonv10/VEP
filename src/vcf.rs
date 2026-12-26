@@ -285,12 +285,30 @@ pub struct InputParser {
     phased: bool,
     minimal: bool,
     next_record_id: usize,
+    /// ID input through the LocalID plugin's SQLite file
+    pub id_db: Option<IdDb>,
+}
+
+/// LocalID's redefinition of Parser::ID: its file (None when the plugin
+/// compiled but was not constructed) and the open connection.
+pub struct IdDb {
+    pub path: Option<String>,
+    conn: Option<rusqlite::Connection>,
+}
+
+impl IdDb {
+    pub fn new(path: Option<String>) -> IdDb {
+        IdDb { path, conn: None }
+    }
 }
 
 pub fn split_line<'a>(line: &'a str, delim: &str) -> Vec<&'a str> {
     match delim {
         "\t" => line.split('\t').collect(),
         " +" => line.split(' ').filter(|s| !s.is_empty()).collect(),
+        // Perl's split with an expression that is " " (awk mode): runs of
+        // whitespace, leading whitespace ignored
+        " " => line.split_whitespace().collect(),
         d => line.split(d).collect(),
     }
 }
@@ -311,6 +329,7 @@ impl InputParser {
             phased: cfg.on("phased"),
             minimal: cfg.on("minimal"),
             next_record_id: 0,
+            id_db: None,
         }
     }
 
@@ -340,6 +359,7 @@ impl InputParser {
             Format::Vcf => self.parse_vcf(line, w)?,
             Format::Ensembl => self.parse_ensembl(line),
             Format::Region => self.parse_region(line),
+            Format::Id if self.id_db.is_some() => self.parse_local_id(line, w)?,
             _ => vec![],
         };
         for v in out.iter_mut() {
@@ -373,6 +393,46 @@ impl InputParser {
             vf.allele_string = f[3].clone();
         }
         post_process(vec![vf], self.minimal)
+    }
+
+    /// Parser::ID as LocalID redefines it: the id's rows in the ids table.
+    fn parse_local_id(&mut self, line: &str, w: &mut Warn) -> Result<Vec<Vf>, String> {
+        let id: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+        let db = self.id_db.as_mut().expect("id db");
+        if db.conn.is_none() {
+            let Some(path) = db.path.clone() else {
+                return Err("ERROR: ID database not defined or detected - possible plugin compile failure\n".into());
+            };
+            if !std::path::Path::new(&path).exists() {
+                return Err(format!("ERROR: ID database file {path} not found - you need to download or create it first, see documentation in plugin file\n"));
+            }
+            db.conn = Some(rusqlite::Connection::open(&path).map_err(|e| e.to_string())?);
+        }
+        let conn = db.conn.as_ref().unwrap();
+        let mut vfs = Vec::new();
+        let text = |v: rusqlite::types::Value| crate::plugins::sqlite_text(&v);
+        if let Ok(mut st) = conn.prepare("SELECT chr, start, end, alleles, strand FROM ids WHERE id = ?") {
+            if let Ok(mut q) = st.query([&id]) {
+                while let Ok(Some(r)) = q.next() {
+                    let g = |i: usize| r.get::<_, rusqlite::types::Value>(i).ok().and_then(text);
+                    let num = |v: Option<String>| v.map(|x| crate::perl::num(&x) as i64).unwrap_or(0);
+                    vfs.push(Vf {
+                        chr: g(0).unwrap_or_default(),
+                        start: num(g(1)),
+                        end: num(g(2)),
+                        allele_string: g(3).unwrap_or_default(),
+                        strand: num(g(4)),
+                        variation_name: Some(id.clone()),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        if vfs.is_empty() {
+            w.msgs.push(format!("WARNING: No mappings found for variant '{id}'"));
+            return Ok(vec![]);
+        }
+        Ok(post_process(vfs, self.minimal))
     }
 
     fn parse_region(&mut self, line: &str) -> Vec<Vf> {

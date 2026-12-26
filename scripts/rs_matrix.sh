@@ -10,7 +10,7 @@ grep -v '^#' "$ROOT/tests/matrix.txt" | grep -E "^($PAT)" | while IFS='|' read -
   name=$(echo $name); input=$(echo $input); src=$(base_args "$(echo ${base:-})" rs)
   args=${args//STATSFILE/rs/matrix/$name.stats}
   case "$args" in *RUNDIR*) rm -rf rs/matrix/$name.d; mkdir -p rs/matrix/$name.d; args=${args//RUNDIR/rs/matrix/$name.d} ;; esac
-  rm -f rs/matrix/$name.out_warnings.txt
+  rm -f rs/matrix/$name.out rs/matrix/$name.out_warnings.txt
   t0=$(date +%s.%N)
   eval "\"$BIN\" -i $input $src --force_overwrite $args -o rs/matrix/$name.out" > rs/matrix/$name.log 2>&1
   rc=$?

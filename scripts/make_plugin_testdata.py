@@ -1151,4 +1151,97 @@ with open(p, "w") as fh:
         fh.write("\t".join(r) + "\n")
 bgzip_tabix(p, "-s", "4", "-b", "5", "-e", "5")
 
+# ---------------------------------------------------------- PolyPhen_SIFT
+import hashlib, sqlite3, struct
+def pred_matrix(n, analysis, salt):
+    r = random.Random(salt)
+    b = bytearray(b"VEP")
+    for _ in range(n):
+        for _ in range(20):
+            if r.random() < 0.05:
+                b += struct.pack("<H", 0xFFFF)
+            else:
+                b += struct.pack("<H", (r.randrange(4) << 14) | r.randrange(1001))
+    return gzip.compress(bytes(b))
+p = os.path.join(out, "homo_sapiens.PolyPhen_SIFT.db")
+if os.path.exists(p):
+    os.remove(p)
+db = sqlite3.connect(p)
+db.execute("CREATE TABLE meta(key, value, PRIMARY KEY (key, value))")
+db.execute("INSERT INTO meta VALUES('assembly.default', 'GRCh38')")
+db.execute("CREATE TABLE predictions(md5, analysis, matrix)")
+for i, tid in enumerate(sorted(cds)):
+    blocks = sorted(cds[tid])
+    sq = "".join(chr21[s0 - 1:e0].upper() for s0, e0 in blocks)
+    if tr_strand[tid] == "-":
+        sq = comp(sq)
+    pep = trl(sq)
+    md5 = hashlib.md5(pep.encode()).hexdigest()
+    if i % 7 == 3:
+        continue
+    for k, an in enumerate(["sift", "polyphen_humvar", "polyphen_humdiv"]):
+        if (i + k) % 9 == 0:
+            continue  # an analysis this translation has no matrix for
+        db.execute("INSERT INTO predictions VALUES(?, ?, ?)", (md5, an, pred_matrix(len(pep), an, "%s%s" % (tid, an))))
+db.execute("CREATE INDEX md5_idx ON predictions(md5)")
+db.commit()
+db.close()
+
+# ---------------------------------------------------------------- LocalID
+import shutil
+for p in ["localid.sqlite3", "homo_sapiens_115_GRCh38.variant_ids.sqlite3"]:
+    if os.path.exists(os.path.join(out, p)):
+        os.remove(os.path.join(out, p))
+db = sqlite3.connect(os.path.join(out, "localid.sqlite3"))
+db.execute("CREATE TABLE ids(id, chr, start, end, alleles, strand)")
+ids = []
+for k, f in enumerate(inp):
+    if k % 5 or any(c not in "ACGT" for c in f[3] + f[4].replace(",", "")):
+        continue
+    pos, ref, alt = int(f[1]), f[3], f[4].split(",")[0]
+    i = "rsL%d" % k
+    ids.append(i)
+    # the cache's coordinates and alleles (insertions as start = end + 1)
+    if len(ref) == len(alt) == 1:
+        db.execute("INSERT INTO ids VALUES(?,?,?,?,?,?)", (i, "21", str(pos), str(pos), "%s/%s" % (ref, alt), "1"))
+    elif len(ref) == 1 and alt.startswith(ref):
+        db.execute("INSERT INTO ids VALUES(?,?,?,?,?,?)", (i, "21", str(pos + 1), str(pos), "-/%s" % alt[1:], "1"))
+    else:
+        db.execute("INSERT INTO ids VALUES(?,?,?,?,?,?)", (i, "21", str(pos), str(pos + len(ref) - 1), "%s/%s" % (ref, alt), "1"))
+    if k % 4 == 0:
+        # a second mapping
+        db.execute("INSERT INTO ids VALUES(?,?,?,?,?,?)", (i, "21", str(pos + 1000), str(pos + 1000), "N/%s" % alt[0], "1"))
+    if k % 7 == 0:
+        # a reverse-strand mapping
+        db.execute("INSERT INTO ids VALUES(?,?,?,?,?,?)", (i + "r", "21", str(pos), str(pos), "%s/%s" % (comp(ref[0]), comp(alt[0])), "-1"))
+        ids.append(i + "r")
+db.execute("CREATE INDEX id_idx ON ids(id)")
+db.commit()
+db.close()
+shutil.copy(os.path.join(out, "localid.sqlite3"), os.path.join(out, "homo_sapiens_115_GRCh38.variant_ids.sqlite3"))
+with open(os.path.join(out, "localid_ids.txt"), "w") as fh:
+    for n, i in enumerate(ids):
+        if n % 11 == 5:
+            fh.write("rsNOTHERE%d\n" % n)
+        if n % 13 == 6:
+            fh.write("\n")
+        fh.write((" %s \n" % i) if n % 9 == 0 else (i + "\n"))
+    fh.write("rsNOTHERE0\n")
+# real ids from the human test cache (LocalID create_db from_cache=1)
+cv = gzip.open(os.path.join(td, "hcache/homo_sapiens/115_GRCh38/21/all_vars.gz"), "rt")
+cache_ids = []
+for n, l in enumerate(cv):
+    if n % 50000 == 7:
+        cache_ids.append(l.split("\t")[1])
+    if len(cache_ids) >= 150:
+        break
+with open(os.path.join(out, "localid_cache_ids.txt"), "w") as fh:
+    fh.write("\n".join(cache_ids + ["rsNOTHERE1"]) + "\n")
+with open(os.path.join(out, "input_hgvs.txt"), "w") as fh:
+    fh.write("ENST00000400566.5:c.100A>G\n")
+with open(os.path.join(out, "input_spdi.txt"), "w") as fh:
+    fh.write("NC_000021.9:5025531:G:C\n")
+with open(os.path.join(out, "input_caid.txt"), "w") as fh:
+    fh.write("CA000001\n")
+
 print("plugin test data in", out)

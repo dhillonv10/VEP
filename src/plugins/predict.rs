@@ -3,11 +3,14 @@
 
 use super::{Out, Pctx, Plugin};
 use crate::config::Config;
-use crate::of::Hash;
+use crate::cache::PredMatrix;
+use crate::of::{Hash, V};
+use md5::Digest;
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 pub fn registry() -> Vec<(&'static str, super::Ctor)> {
-    vec![("Carol", carol), ("Condel", condel), ("FATHMM", fathmm)]
+    vec![("Carol", carol), ("Condel", condel), ("FATHMM", fathmm), ("PolyPhen_SIFT", polyphen_sift)]
 }
 
 /// TranscriptVariationAllele::pep_allele_string
@@ -30,6 +33,203 @@ fn prediction(p: &Pctx, analysis: &str) -> Option<(String, f64)> {
     let c = tr.cache.as_deref()?;
     let m = c.predictions.get(analysis)?;
     m.get(p.a.r.translation_start?, b[2] as char)
+}
+
+/// _protein_function_prediction against a given set of matrices.
+fn prediction_in(p: &Pctx, preds: &HashMap<String, PredMatrix>, analysis: &str) -> Option<(String, f64)> {
+    let pas = pep_allele_string(p)?;
+    let b = pas.as_bytes();
+    if !(b.len() == 3 && b[0].is_ascii_uppercase() && b[1] == b'/' && b[2].is_ascii_uppercase()) {
+        return None;
+    }
+    preds.get(analysis)?.get(p.a.r.translation_start?, b[2] as char)
+}
+
+// ---------------------------------------------------- PolyPhen_SIFT
+
+type Preds = Arc<HashMap<String, PredMatrix>>;
+
+/// PolyPhen_SIFT: SIFT and PolyPhen-2 predictions from an SQLite file
+/// keyed by the md5 of the translation.
+struct PolyPhenSift {
+    db: Mutex<rusqlite::Connection>,
+    /// sift, polyphen (humvar) and humdiv modes: b, p, s or o
+    sift: String,
+    polyphen: String,
+    humdiv: String,
+    /// the transcripts whose cached predictions the plugin replaced
+    replaced: Mutex<HashMap<String, Preds>>,
+    by_md5: Mutex<HashMap<String, Preds>>,
+    stateful: bool,
+}
+
+fn polyphen_sift(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let h = super::params_to_hash(&params).unwrap_or_default();
+    let get = |k: &str| h.get(k).filter(|v| crate::perl::truthy(Some(v))).cloned();
+    let species = cfg.s("species").filter(|s| crate::perl::truthy(Some(s))).unwrap_or("homo_sapiens").to_string();
+    let dir = get("dir").or_else(|| cfg.s("dir").map(String::from)).unwrap_or_default();
+    let db = get("db").unwrap_or_else(|| format!("{dir}/{species}.PolyPhen_SIFT.db"));
+    if get("create_db").is_some() {
+        if std::path::Path::new(&db).exists() {
+            return Err(format!("ERROR: DB file {db} already exists - remove and re-run to overwrite\n"));
+        }
+        let _c = rusqlite::Connection::open(&db).map_err(|e| super::sqlplug::sqlite_msg(&e))?;
+        // the variation adaptor comes from the registry, which knows no
+        // species offline
+        eprintln!(
+            "\n-------------------- WARNING ----------------------\nMSG: {species} is not a valid species name (check DB and API version)\nFILE: Bio/EnsEMBL/Registry.pm LINE: 1324\nCALLED BY: Bio/EnsEMBL/Registry.pm  LINE: 1099\nDate (localtime)    = {}\nEnsembl API version = {}\n---------------------------------------------------",
+            crate::runner::localtime_string(),
+            crate::of::API_VERSION
+        );
+        return Err(format!(
+            "\n-------------------- EXCEPTION --------------------\nMSG: Can not find internal name for species '{species}'\nSTACK Bio::EnsEMBL::Registry::get_adaptor\nSTACK PolyPhen_SIFT::new\nDate (localtime)    = {}\nEnsembl API version = {}\n---------------------------------------------------\n",
+            crate::runner::localtime_string(),
+            crate::of::API_VERSION
+        ));
+    }
+    if !std::path::Path::new(&db).exists() {
+        return Err(format!("ERROR: DB file {db} not found - you need to download or create it first, see documentation in plugin file\n"));
+    }
+    let conn = rusqlite::Connection::open(&db).map_err(|e| super::sqlplug::sqlite_msg(&e))?;
+    let mode = |k: &str| get(k).unwrap_or_else(|| "b".into());
+    Ok(Box::new(PolyPhenSift {
+        db: Mutex::new(conn),
+        sift: mode("sift"),
+        polyphen: mode("polyphen"),
+        humdiv: mode("humdiv"),
+        replaced: Mutex::new(HashMap::new()),
+        by_md5: Mutex::new(HashMap::new()),
+        stateful: cfg.on("cache") || cfg.s("sift").is_some() || cfg.s("polyphen").is_some(),
+    }))
+}
+
+impl PolyPhenSift {
+    fn fetch(&self, md5: &str) -> Preds {
+        if let Some(d) = self.by_md5.lock().unwrap().get(md5) {
+            return d.clone();
+        }
+        let mut data = HashMap::new();
+        let db = self.db.lock().unwrap();
+        if let Ok(mut st) = db.prepare("SELECT md5, analysis, matrix FROM predictions WHERE md5 = ?") {
+            if let Ok(mut q) = st.query([md5]) {
+                while let Ok(Some(r)) = q.next() {
+                    let an = match r.get::<_, rusqlite::types::Value>(1) {
+                        Ok(v) => super::sqlplug::perl_value(&v).unwrap_or_default(),
+                        Err(_) => continue,
+                    };
+                    if !an.to_ascii_lowercase().contains("sift") && !an.to_ascii_lowercase().contains("polyphen") {
+                        continue;
+                    }
+                    let blob = match r.get_ref(2) {
+                        Ok(rusqlite::types::ValueRef::Blob(b)) | Ok(rusqlite::types::ValueRef::Text(b)) => b.to_vec(),
+                        _ => vec![],
+                    };
+                    let sup = an.split('_').next().unwrap_or("").to_string();
+                    data.insert(an, PredMatrix::new(sup, blob));
+                }
+            }
+        }
+        let d = Arc::new(data);
+        self.by_md5.lock().unwrap().insert(md5.to_string(), d.clone());
+        d
+    }
+}
+
+impl Plugin for PolyPhenSift {
+    fn name(&self) -> &str {
+        "PolyPhen_SIFT"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        let mut h = Vec::new();
+        let on = |m: &str, c: &str| m == "b" || m == c;
+        for (mode, key, what) in [(&self.humdiv, "PolyPhen_humdiv", "PolyPhen humdiv"), (&self.polyphen, "PolyPhen_humvar", "PolyPhen humvar"), (&self.sift, "SIFT", "SIFT")] {
+            if on(mode, "s") {
+                h.push((format!("{key}_score"), format!("{what} score from PolyPhen_SIFT plugin")));
+            }
+            if on(mode, "p") {
+                h.push((format!("{key}_pred"), format!("{what} prediction from PolyPhen_SIFT plugin")));
+            }
+        }
+        h
+    }
+    fn feature_types(&self) -> Vec<&'static str> {
+        vec!["Transcript"]
+    }
+    fn sequential(&self) -> bool {
+        // replacing a transcript's cached predictions affects the variants
+        // after it
+        self.stateful
+    }
+    fn replaced_predictions(&self, tr_id: &str) -> Option<Preds> {
+        self.replaced.lock().unwrap().get(tr_id).cloned()
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        if self.sift == "o" && self.polyphen == "o" && self.humdiv == "o" {
+            return Out::none();
+        }
+        if !p.has_term("missense_variant") {
+            return Out::none();
+        }
+        let (Some(tr), Some((c, ti))) = (p.transcript(), p.tr) else { return Out::none() };
+        let replaced = self.replaced.lock().unwrap().get(&tr.id).cloned();
+        let empty = HashMap::new();
+        // the transcript's protein_function_predictions as they stand
+        let cur: Option<&HashMap<String, PredMatrix>> = match &replaced {
+            Some(r) => Some(r),
+            None => tr.cache.as_deref().map(|c| &c.predictions),
+        };
+        // values this allele computed (and kept) before: VEP's own SIFT and
+        // PolyPhen columns, then the plugin's check
+        let mut kept: HashMap<&str, Option<(String, f64)>> = HashMap::new();
+        let curm = cur.unwrap_or(&empty);
+        if p.oc.sift.is_some() {
+            kept.insert("sift", prediction_in(p, curm, "sift"));
+        }
+        let vep_pa = format!("polyphen_{}", p.oc.polyphen_analysis);
+        if p.oc.polyphen.is_some() {
+            kept.insert(if vep_pa == "polyphen_humdiv" { "polyphen_humdiv" } else { "polyphen_humvar" }, prediction_in(p, curm, &vep_pa));
+        }
+        let mut use_cur = false;
+        if cur.is_some() {
+            let s = kept.entry("sift").or_insert_with(|| prediction_in(p, curm, "sift")).is_some();
+            if s {
+                let pv = kept.entry("polyphen_humvar").or_insert_with(|| prediction_in(p, curm, "polyphen_humvar")).is_some();
+                use_cur = pv;
+            }
+        }
+        let fin: Preds = if use_cur {
+            Arc::new(curm.clone())
+        } else {
+            let pep = tr.cache.as_deref().and_then(|c| c.peptide.clone()).filter(|s| !s.is_empty()).or_else(|| c.tr_seqs(ti).peptide.clone());
+            let Some(pep) = pep.filter(|s| !s.is_empty()) else { return Out::none() };
+            let md5 = format!("{:x}", md5::Md5::digest(pep.as_bytes()));
+            let d = self.fetch(&md5);
+            self.replaced.lock().unwrap().insert(tr.id.clone(), d.clone());
+            d
+        };
+        let mut out = Vec::new();
+        for (tool, analysis, mode) in [("SIFT", "sift", &self.sift), ("PolyPhen_humdiv", "polyphen_humdiv", &self.humdiv), ("PolyPhen_humvar", "polyphen_humvar", &self.polyphen)] {
+            let want_p = mode == "b" || mode == "p";
+            let want_s = mode == "b" || mode == "s";
+            if !want_p && !want_s {
+                continue;
+            }
+            // a kept value stands; an undefined one is computed again
+            let v = match kept.get(analysis) {
+                Some(Some(v)) => Some(v.clone()),
+                _ => prediction_in(p, &fin, analysis),
+            };
+            let Some((pred, score)) = v else { continue };
+            if want_p && !pred.is_empty() {
+                let pred = pred.split_whitespace().collect::<Vec<_>>().join("_").replace("_-_", "_");
+                out.push((format!("{tool}_pred"), V::S(pred)));
+            }
+            if want_s {
+                out.push((format!("{tool}_score"), V::S(crate::perl::fmt_num(score))));
+            }
+        }
+        Out::Fields(out)
+    }
 }
 
 // ------------------------------------------------------- normal CDF

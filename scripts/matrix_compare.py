@@ -61,8 +61,20 @@ def rundir_diffs(name):
     tf = sorted(f for f in os.listdir(td) if not f.endswith((".tbi", ".csi")))
     rf = sorted(f for f in os.listdir(rd) if not f.endswith((".tbi", ".csi"))) if os.path.isdir(rd) else []
     bad = sorted(set(tf) ^ set(rf))
+    def sqlite_dump(p):
+        # SQLite files: the same tables and rows (the bytes differ by library)
+        import sqlite3
+        db = sqlite3.connect(p)
+        out = []
+        for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"):
+            out.append(("table", t))
+            out.extend(db.execute('SELECT * FROM "%s" ORDER BY rowid' % t))
+        out.extend(db.execute("SELECT type, name, tbl_name FROM sqlite_master WHERE type='index' ORDER BY name"))
+        return out
     for f in set(tf) & set(rf):
         rd_ = (lambda p: gzip.open(p).read()) if f.endswith(".gz") else (lambda p: open(p, "rb").read())
+        if open(os.path.join(td, f), "rb").read(16) == b"SQLite format 3\0":
+            rd_ = sqlite_dump
         if rd_(os.path.join(td, f)) != rd_(os.path.join(rd, f)):
             bad.append(f)
     return bad
@@ -225,10 +237,24 @@ def matrix_args():
 def main():
     pat = re.compile(sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ".")
     verbose = "-v" in sys.argv
-    names = sorted({f[:-4] for f in os.listdir(T) if f.endswith(".out")})
+    names = sorted({f[:-4] for f in os.listdir(T) if f.endswith((".out", ".log"))})
     total_bad = 0
     for name in names:
         if not pat.search(name):
+            continue
+        if not os.path.exists(os.path.join(T, name + ".out")):
+            # VEP stopped before writing output: the same error, and no output
+            def msgs(p):
+                if not os.path.exists(p):
+                    return None
+                return [l.rstrip("\n") for l in open(p, errors="replace") if l.startswith("MSG: ")]
+            mt, mr = msgs(os.path.join(T, name + ".log")), msgs(os.path.join(R, name + ".log"))
+            ok = mr is not None and mt == mr and not os.path.exists(os.path.join(R, name + ".out"))
+            print(f"{name:20s} {'OK' if ok else 'DIFF'}   error-only: {mt[0][:60] if mt else '-'}")
+            if not ok:
+                total_bad += 1
+                if verbose:
+                    print("     T:", mt, "\n     R:", mr)
             continue
         t = load(os.path.join(T, name + ".out"))
         r = load(os.path.join(R, name + ".out"))

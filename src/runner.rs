@@ -1201,6 +1201,20 @@ impl Runner {
             self.cfg.set("lookup_ref", "1");
         }
         let mut parser = InputParser::new(&self.cfg, format, &delim);
+        // the parsers that look variants up need the database
+        let db_format = match format {
+            Format::Id => Some("ID"),
+            Format::Hgvs => Some("HGVS"),
+            Format::Spdi => Some("SPDI"),
+            Format::Caid => Some("CAid"),
+            _ => None,
+        };
+        if format == Format::Id && self.oc.plugins.localid {
+            // LocalID redefines the ID parser to read its own file
+            parser.id_db = Some(crate::vcf::IdDb::new(self.oc.plugins.plugins.iter().find_map(|p| p.id_db())));
+        } else if let Some(f) = db_format.filter(|_| self.cfg.on("offline")) {
+            return Err(format!("ERROR: Cannot use {f} format in offline mode"));
+        }
         self.oc = OutCfg::new(&self.cfg, self.oc.custom_headers.clone(), self.oc.plugins.clone(), format == Format::Vcf);
 
         // output
@@ -1269,7 +1283,13 @@ impl Runner {
             }
             let vfs = match parser.parse(&l, &mut w) {
                 Ok(v) => v,
-                Err(e) => return Err(e),
+                Err(e) => {
+                    // VEP prints the headers before it reads the first buffer
+                    if !header_done {
+                        self.write_header(&mut out, &parser, &info_time, &full_command)?;
+                    }
+                    return Err(e);
+                }
             };
             let vfs = self.expand_tandem_repeats(vfs, &mut w);
             for m in w.msgs.drain(..) {

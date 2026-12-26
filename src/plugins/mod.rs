@@ -26,6 +26,7 @@ mod ancestral;
 mod sqlplug;
 mod riboseq;
 mod postgap;
+mod localid;
 pub mod tabixdata;
 
 /// Everything a plugin may look at for one VariationFeatureOverlapAllele.
@@ -156,6 +157,20 @@ pub trait Plugin: Send + Sync {
     fn sequential(&self) -> bool {
         false
     }
+    /// The protein function prediction matrices the plugin put in a
+    /// transcript's cache in place of its own.
+    /// LocalID: the SQLite file the ID parser reads.
+    fn id_db(&self) -> Option<String> {
+        None
+    }
+    fn replaced_predictions(&self, _tr_id: &str) -> Option<std::sync::Arc<std::collections::HashMap<String, crate::cache::PredMatrix>>> {
+        None
+    }
+}
+
+/// An SQLite value as DBI hands it to Perl (undef for NULL).
+pub fn sqlite_text(v: &rusqlite::types::Value) -> Option<String> {
+    sqlplug::perl_value(v)
 }
 
 /// `$self->{config}->{assembly}` as a plugin's new() sees it: VEP creates
@@ -180,6 +195,9 @@ pub fn filter(keep: bool) -> Out {
 #[derive(Default)]
 pub struct PluginSet {
     pub plugins: Vec<Box<dyn Plugin>>,
+    /// LocalID was compiled (whether or not it was constructed): it
+    /// redefines the ID input parser to read its SQLite file.
+    pub localid: bool,
 }
 
 impl std::fmt::Debug for PluginSet {
@@ -226,6 +244,7 @@ fn registry() -> Vec<(&'static str, Ctor)> {
     r.extend(sqlplug::registry());
     r.extend(riboseq::registry());
     r.extend(postgap::registry());
+    r.extend(localid::registry());
     r
 }
 
@@ -250,6 +269,9 @@ impl PluginSet {
                 warns.push(msg);
                 continue;
             };
+            if module == "LocalID" {
+                set.localid = true;
+            }
             match ctor(cfg, params) {
                 Ok(p) => set.plugins.push(p),
                 Err(e) => {

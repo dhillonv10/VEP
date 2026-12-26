@@ -1816,7 +1816,13 @@ fn add_sift_polyphen(h: &mut Hash, a: &Ann, oc: &OutCfg, tr: &Transcript) {
 /// enabled tool with a prediction.
 fn sift_polyphen(a: &Ann, oc: &OutCfg, tr: &Transcript) -> Vec<(&'static str, String, String)> {
     let mut out = Vec::new();
-    let Some(c) = tr.cache.as_deref() else { return out };
+    // a plugin (PolyPhen_SIFT) may have replaced the transcript's matrices
+    let replaced = oc.plugins.plugins.iter().find_map(|p| p.replaced_predictions(&tr.id));
+    let preds = match (&replaced, tr.cache.as_deref()) {
+        (Some(r), _) => &**r,
+        (None, Some(c)) => &c.predictions,
+        (None, None) => return out,
+    };
     if !(a.r.coding && a.r.cds_position.is_some()) {
         return out;
     }
@@ -1835,7 +1841,7 @@ fn sift_polyphen(a: &Ann, oc: &OutCfg, tr: &Transcript) -> Vec<(&'static str, St
             continue;
         }
         let alt = b[2] as char;
-        let Some(m) = c.predictions.get(analysis) else { continue };
+        let Some(m) = preds.get(analysis) else { continue };
         let Some(pos) = a.r.translation_start else { continue };
         let Some((mut pred, score)) = m.get(pos, alt) else { continue };
         let mut v = String::new();
