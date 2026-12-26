@@ -96,4 +96,88 @@ with open(p, "w") as fh:
         fh.write(anc[i:i + 60] + "\n")
 subprocess.call(["samtools", "faidx", p])
 
+# ---------------------------------------------- per-transcript annotations
+# Score files keyed by transcript and amino acids are built from an
+# annotation of mixed21.vcf (vep-rs --tab, made here if missing).
+annot = os.path.join(out, "annot.tsv")
+if not os.path.exists(annot):
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    subprocess.check_call([os.path.join(root, "target/release/vep-rs"), "-i", os.path.join(td, "mixed21.vcf"),
+                           "--gff", os.path.join(td, "chr21.sorted.gff3.gz"), "--fasta", os.path.join(td, "chr21.fa"),
+                           "--gff_vep_compat", "--tab", "--no_stats", "--force_overwrite", "-o", annot])
+miss = []  # (pos, ref, alt, transcript, ref_aa, alt_aa, protein_pos, consequence)
+cols = None
+for l in open(annot):
+    if l.startswith("##"):
+        continue
+    f = l.rstrip("\n").split("\t")
+    if l.startswith("#"):
+        cols = f
+        continue
+    h = dict(zip(cols, f))
+    loc = h["Location"].split(":")[1]
+    if "-" in loc or "/" not in h["Amino_acids"]:
+        continue
+    ref_aa, alt_aa = h["Amino_acids"].split("/")
+    miss.append((int(loc), h["Allele"], h["Feature"], ref_aa, alt_aa, h["Protein_position"], h["Consequence"]))
+miss = sorted(set(miss))
+
+def ref_at(pos):
+    return chr21[pos - 1].upper()
+
+# REVEL (GRCh38 9-column layout)
+p = os.path.join(out, "revel.tsv")
+with open(p, "w") as fh:
+    fh.write("#chr\thg19_pos\tgrch38_pos\tref\talt\taaref\taaalt\tREVEL\tEnsembl_transcriptid\n")
+    byk = {}
+    for pos, alt, tr, ra, aa, pp, csq in miss:
+        byk.setdefault((pos, alt, ra, aa), []).append(tr)
+    for (pos, alt, ra, aa), trs in sorted(byk.items()):
+        k = rnd.random()
+        if k < 0.1:
+            continue
+        if k < 0.2:
+            aa = "W" if aa != "W" else "C"  # amino acid mismatch
+        trl = ";".join(trs if k > 0.3 else trs[:1] + ["ENST00000000001"])
+        if k > 0.9:
+            trl = "."
+        fh.write("21\t%d\t%d\t%s\t%s\t%s\t%s\t%.3f\t%s\n" % (pos + 1000, pos, ref_at(pos), alt, ra, aa, rnd.random(), trl))
+bgzip_tabix(p, "-s", "1", "-b", "3", "-e", "3")
+
+# AlphaMissense
+p = os.path.join(out, "alphamissense.tsv")
+with open(p, "w") as fh:
+    fh.write("# Copyright 2023 DeepMind Technologies Limited\n#\n")
+    fh.write("#CHROM\tPOS\tREF\tALT\tgenome\tuniprot_id\ttranscript_id\tprotein_variant\tam_pathogenicity\tam_class\n")
+    for pos, alt, tr, ra, aa, pp, csq in miss:
+        k = rnd.random()
+        if k < 0.1 or "-" in pp:
+            continue
+        pv = "%s%s%s" % (ra, pp, aa if k > 0.2 else "W")
+        score = rnd.random()
+        cls = "likely_benign" if score < 0.34 else ("likely_pathogenic" if score > 0.564 else "ambiguous")
+        tid = tr + ".%d" % rnd.randint(1, 9) if k > 0.3 else "ENST00000000002.1"
+        fh.write("chr21\t%d\t%s\t%s\thg38\tP%05d\t%s\t%s\t%.4f\t%s\n" % (pos, ref_at(pos), alt, rnd.randint(0, 99999), tid, pv, score, cls))
+bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "2")
+
+# MPC (chrom pos ref alt gene_name ENST ... MPC)
+p = os.path.join(out, "mpc.txt")
+with open(p, "w") as fh:
+    fh.write("#chrom\tpos\tref\talt\tgene_name\tENST\tENSG\tCCDS\tContext\tobs_exp\tMPC\n")
+    for pos, alt, tr, ra, aa, pp, csq in miss:
+        if rnd.random() < 0.15:
+            continue
+        fh.write("21\t%d\t%s\t%s\tG\t%s\tENSG\tCCDS\tctx\t0.5\t%.5f\n" % (pos, ref_at(pos), alt, tr, rnd.uniform(0, 5)))
+bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "2")
+
+# ClinPred
+p = os.path.join(out, "clinpred.txt")
+with open(p, "w") as fh:
+    fh.write("#Chr\tStart\tRef\tAlt\tClinPred_score\n")
+    for pos, alt in sorted(set((m[0], m[1]) for m in miss)):
+        if rnd.random() < 0.15:
+            continue
+        fh.write("21\t%d\t%s\t%s\t%.6f\n" % (pos, ref_at(pos), alt, rnd.random()))
+bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "2")
+
 print("plugin test data in", out)

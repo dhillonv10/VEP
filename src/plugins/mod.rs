@@ -57,6 +57,33 @@ impl<'a> Pctx<'a> {
     pub fn ref_seq(&self, s: i64, e: i64) -> Option<String> {
         self.ctx.filter(|c| !c.seq.is_empty()).map(|c| crate::fasta::subseq(c.seq, s, e))
     }
+    /// (reference TVA peptide, this TVA's peptide)
+    pub fn peptides(&self) -> (Option<String>, Option<String>) {
+        match self.a.r.amino_acids.as_deref() {
+            Some(aa) => match aa.split_once('/') {
+                Some((r, a)) => (Some(r.to_string()), Some(a.to_string())),
+                None => (Some(aa.to_string()), Some(aa.to_string())),
+            },
+            None => (None, None),
+        }
+    }
+    pub fn has_term(&self, t: &str) -> bool {
+        self.terms().any(|x| x == t)
+    }
+    /// base_variation_feature->alt_alleles
+    pub fn alt_alleles(&self) -> Vec<String> {
+        self.vf.allele_string.split('/').skip(1).map(String::from).collect()
+    }
+    /// get_matched_variant_alleles({ref, alts, pos, strand => vf strand},
+    /// {ref, alts => [alt], pos}) is non-empty
+    pub fn matches(&self, r: &str, alts: &[String], pos: i64, b_ref: &str, b_alt: &str, b_pos: i64) -> bool {
+        let a_as = format!("{r}/{}", alts.join("/"));
+        !crate::colocated::matched_variant_alleles(&a_as, pos, self.vf.strand, &format!("{b_ref}/{b_alt}"), b_pos, 1).is_empty()
+    }
+    /// The usual VF-against-record test of the score plugins.
+    pub fn vf_matches(&self, b_ref: &str, b_alt: &str, b_pos: i64) -> bool {
+        self.matches(&self.vf.ref_allele(), &self.alt_alleles(), self.vf.start, b_ref, b_alt, b_pos)
+    }
     pub fn terms(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.a.r.consequences.iter().map(|c| c.term())
     }
@@ -174,8 +201,7 @@ impl PluginSet {
             match ctor(cfg, params) {
                 Ok(p) => set.plugins.push(p),
                 Err(e) => {
-                    let msg = format!("Failed to instantiate plugin {module}: {e}");
-                    let msg = if msg.ends_with('\n') { msg } else { msg + "\n" };
+                    let msg = format!("Failed to instantiate plugin {module}: {e}\n");
                     if cfg.on("safe") {
                         return Err(msg);
                     }

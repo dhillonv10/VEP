@@ -21,6 +21,8 @@ pub enum V {
     L(Vec<String>),
     /// Pre-encoded JSON (GA4GH VRS object in JSON output).
     Raw(String),
+    /// A nested hash (plugin results in JSON output).
+    H(Vec<(String, V)>),
 }
 
 impl V {
@@ -32,6 +34,7 @@ impl V {
         match self {
             V::S(s) | V::Raw(s) => s.clone(),
             V::L(l) => l.join(sep),
+            V::H(_) => "HASH".into(),
         }
     }
 }
@@ -1956,6 +1959,7 @@ fn v_to_j(v: &V) -> J {
         V::S(s) => J::S(s.clone()),
         V::L(l) => J::A(l.iter().map(|s| J::S(s.clone())).collect()),
         V::Raw(r) => J::Raw(r.clone()),
+        V::H(h) => J::O(h.iter().map(|(k, v)| (k.clone(), v_to_j(v))).collect()),
     }
 }
 

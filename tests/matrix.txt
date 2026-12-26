@@ -105,3 +105,11 @@ pl_hgvs            | mixed21.vcf | --no_stats --plugin CSN --plugin HGVSIntronOf
 pl_hgvs_on         | mixed21.vcf | --no_stats --hgvs --plugin CSN,1 --plugin HGVSIntronOffset --plugin SingleLetterAA
 pl_hgvs_vcf        | mixed21.vcf | --no_stats --vcf --hgvs --plugin CSN --plugin HGVSReferenceBase
 pl_context         | mixed21.vcf | --no_stats --plugin context --plugin context,3 --plugin ancestral,human_ancestor_fa:plugins/ancestor.fa
+pl_revel           | mixed21.vcf | --no_stats --assembly GRCh38 --plugin REVEL,plugins/revel.tsv.gz
+pl_revel_nomatch   | mixed21.vcf | --no_stats --assembly GRCh38 --plugin REVEL,file=plugins/revel.tsv.gz,no_match=1
+pl_revel_noasm     | mixed21.vcf | --no_stats --plugin REVEL,plugins/revel.tsv.gz
+pl_am              | mixed21.vcf | --no_stats --plugin AlphaMissense,file=plugins/alphamissense.tsv.gz
+pl_am_all          | mixed21.vcf | --no_stats --tab --plugin AlphaMissense,file=plugins/alphamissense.tsv.gz,cols=all,transcript_match=1
+pl_am_json         | mixed21.vcf | --no_stats --json --plugin AlphaMissense,file=plugins/alphamissense.tsv.gz,cols=pathogenicity:uniprot_id
+pl_am_badcol       | mixed21.vcf | --no_stats --plugin AlphaMissense,file=plugins/alphamissense.tsv.gz,cols=foo
+pl_mpc_clinpred    | mixed21.vcf | --no_stats --plugin MPC,plugins/mpc.txt.gz --plugin ClinPred,plugins/clinpred.txt.gz
