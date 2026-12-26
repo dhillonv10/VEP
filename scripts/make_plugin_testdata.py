@@ -180,4 +180,73 @@ with open(p, "w") as fh:
         fh.write("21\t%d\t%s\t%s\t%.6f\n" % (pos, ref_at(pos), alt, rnd.random()))
 bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "2")
 
+# all input sites, VCF style (pos, ref, alt), for allele-keyed score files
+sites = []
+for f in inp:
+    pos, ref = int(f[1]), f[3]
+    for a in f[4].split(","):
+        if a.startswith("<") or "[" in a or "]" in a or a == "*":
+            continue
+        sites.append((pos, ref, a))
+sites = sorted(set(sites))
+
+# BayesDel: chr pos ref alt score (SNVs and indels as given)
+p = os.path.join(out, "bayesdel.txt")
+with open(p, "w") as fh:
+    fh.write("#Chr\tPos\tRef\tAlt\tBayesDel_nsfp33a_noAF\n")
+    rows = []
+    for pos, r, a in sites:
+        if rnd.random() < 0.2:
+            continue
+        if len(r) != len(a) and r[0] == a[0]:
+            r, a, pos = r[1:] or "-", a[1:] or "-", pos + 1
+        rows.append((pos, r, a, rnd.uniform(-1.3, 0.8)))
+    for row in sorted(rows):
+        fh.write("21\t%d\t%s\t%s\t%.5f\n" % row)
+bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "2")
+
+# FATHMM-MKL: chrom start end ref alt nc_score nc_groups c_score c_groups
+p = os.path.join(out, "fathmm_mkl.txt")
+with open(p, "w") as fh:
+    for pos, r, a in sites:
+        if len(r) != 1 or len(a) != 1 or rnd.random() < 0.2:
+            continue
+        fh.write("21\t%d\t%d\t%s\t%s\t%.5f\tAEFI\t%.5f\tAEFDBHCI\n" % (pos, pos + 1, r, a, rnd.random(), rnd.random()))
+bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "3")
+
+# MTR (GRCh37 layout; positions are those of the input here)
+p = os.path.join(out, "mtr.txt")
+with open(p, "w") as fh:
+    fh.write("#CHROM\tGenomic_position\tREF\talt\tFeature\tprotein_position\tMTR\tFDR\tMTR_centile\n")
+    for pos, alt, tr, ra, aa, pp, csq in miss:
+        if rnd.random() < 0.15:
+            continue
+        mtrv = "." if rnd.random() < 0.1 else "%.4f" % rnd.uniform(0, 2)
+        fh.write("21\t%d\t%s\t%s\t%s\t%s\t%s\t%.4f\t%.3f\r\n" % (pos, ref_at(pos), alt, tr, pp, mtrv, rnd.random(), rnd.uniform(0, 100)))
+bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "2")
+
+# CAPICE: chrom pos ref alt score, VCF-style indels
+p = os.path.join(out, "capice.tsv")
+with open(p, "w") as fh:
+    fh.write("#CHROM\tPOS\tREF\tALT\tscore\n")
+    for pos, r, a in sites:
+        if rnd.random() < 0.2:
+            continue
+        fh.write("21\t%d\t%s\t%s\t%.4f\n" % (pos, r, a, rnd.random()))
+bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "2")
+
+# EVE: VCF
+p = os.path.join(out, "eve.vcf")
+with open(p, "w") as fh:
+    fh.write("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
+    for pos, alt in sorted(set((m[0], m[1]) for m in miss)):
+        if rnd.random() < 0.15:
+            continue
+        cl = ";".join("Class%d=%s" % (c, rnd.choice(["Benign", "Uncertain", "Pathogenic"])) for c in (10, 20, 25, 30, 40, 50, 60, 70, 75, 80, 90))
+        info = "EVE=%.5f;EnsTranscript=ENST1;RevStr=True;%s" % (rnd.random(), cl)
+        if rnd.random() < 0.1:
+            info = cl + ";EVE=0.5"  # EVE last: no score parsed
+        fh.write("21\t%d\t.\t%s\t%s\t.\t.\t%s\n" % (pos, ref_at(pos), alt, info))
+bgzip_tabix(p, "-p", "vcf")
+
 print("plugin test data in", out)

@@ -113,3 +113,11 @@ pl_am_all          | mixed21.vcf | --no_stats --tab --plugin AlphaMissense,file=
 pl_am_json         | mixed21.vcf | --no_stats --json --plugin AlphaMissense,file=plugins/alphamissense.tsv.gz,cols=pathogenicity:uniprot_id
 pl_am_badcol       | mixed21.vcf | --no_stats --plugin AlphaMissense,file=plugins/alphamissense.tsv.gz,cols=foo
 pl_mpc_clinpred    | mixed21.vcf | --no_stats --plugin MPC,plugins/mpc.txt.gz --plugin ClinPred,plugins/clinpred.txt.gz
+pl_bayesdel        | mixed21.vcf | --no_stats --plugin BayesDel,file=plugins/bayesdel.txt.gz
+pl_fathmm_capice   | mixed21.vcf | --no_stats --plugin FATHMM_MKL,plugins/fathmm_mkl.txt.gz --plugin CAPICE,plugins/capice.tsv.gz
+pl_mtr             | mixed21.vcf | --no_stats --assembly GRCh37 --plugin MTR,plugins/mtr.txt.gz
+pl_mtr_38          | mixed21.vcf | --no_stats --assembly GRCh38 --plugin MTR,plugins/mtr.txt.gz
+pl_eve             | mixed21.vcf | --no_stats --assembly GRCh38 --plugin EVE,file=plugins/eve.vcf.gz
+pl_eve_tab         | mixed21.vcf | --no_stats --tab --assembly GRCh38 --plugin EVE,file=plugins/eve.vcf.gz,class_number=20
+pl_eve_json        | mixed21.vcf | --no_stats --json --assembly GRCh38 --plugin EVE,file=plugins/eve.vcf.gz,class_number=90
+pl_fathmm_missing  | mixed21.vcf | --no_stats --plugin FATHMM_MKL,plugins/nofile.txt.gz

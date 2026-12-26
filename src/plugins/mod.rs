@@ -93,8 +93,10 @@ impl<'a> Pctx<'a> {
 pub enum Out {
     Fields(Vec<(String, V)>),
     Skip,
-    /// The plugin died (a Bio::EnsEMBL throw): VEP warns and goes on.
+    /// The plugin died with a Bio::EnsEMBL throw: VEP warns and goes on.
     Error(String),
+    /// The plugin died with a plain die (message ends in a newline).
+    Die(String),
 }
 
 impl Out {
@@ -250,6 +252,7 @@ impl PluginSet {
                     }
                 }
                 Out::Skip => return None,
+                Out::Die(msg) => warn.push(format!("Plugin '{}' went wrong: {msg}", pl.name())),
                 Out::Error(msg) => warn.push(format!(
                     "Plugin '{}' went wrong: \n-------------------- EXCEPTION --------------------\nMSG: {msg}\nSTACK {}::run\nDate (localtime)    = {}\nEnsembl API version = {}\n---------------------------------------------------\n",
                     pl.name(),

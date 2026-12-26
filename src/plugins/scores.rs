@@ -6,7 +6,13 @@ use crate::config::Config;
 use crate::of::{Hash, V};
 
 pub fn registry() -> Vec<(&'static str, super::Ctor)> {
-    vec![("CADD", cadd), ("REVEL", revel), ("AlphaMissense", alpha_missense), ("MPC", mpc), ("ClinPred", clinpred)]
+    vec![("CADD", cadd), ("REVEL", revel), ("AlphaMissense", alpha_missense), ("MPC", mpc), ("ClinPred", clinpred),
+        ("BayesDel", bayesdel),
+        ("FATHMM_MKL", fathmm_mkl),
+        ("MTR", mtr),
+        ("CAPICE", capice),
+        ("EVE", eve),
+    ]
 }
 
 fn assembly(cfg: &Config) -> Option<String> {
@@ -219,7 +225,7 @@ pub struct ScoreRec {
     pub alt: String,
     /// other parsed values (transcript ids, amino acids, ...)
     pub extra: Vec<String>,
-    pub result: Vec<(String, String)>,
+    pub result: Vec<(String, V)>,
 }
 
 impl Rec for ScoreRec {
@@ -231,8 +237,16 @@ impl Rec for ScoreRec {
     }
 }
 
-fn fields(result: &[(String, String)]) -> Out {
-    Out::Fields(result.iter().map(|(k, v)| (k.clone(), V::S(v.clone()))).collect())
+fn fields(result: &[(String, V)]) -> Out {
+    Out::Fields(result.to_vec())
+}
+
+/// A parsed value: Some -> the string, None -> undef.
+pub fn pv(v: Option<&str>) -> V {
+    match v {
+        Some(x) => V::S(x.to_string()),
+        None => V::Undef,
+    }
 }
 
 /// Trims a shared first base off an indel (the VCF-style padding most score
@@ -314,16 +328,16 @@ impl Plugin for Revel {
                     alt: g(4),
                     // start_grch37, start_grch38, altaa, transcript_ids
                     extra: vec![g(1), g(2), g(6), if v.len() > 8 { g(8) } else { String::new() }],
-                    result: vec![("REVEL".into(), g(7))],
+                    result: vec![("REVEL".into(), pv(v.get(7).copied()))],
                     ..Default::default()
                 }),
-                7 => Some(ScoreRec { r: g(2), alt: g(3), extra: vec![g(1), String::new(), g(5), String::new()], result: vec![("REVEL".into(), g(6))], ..Default::default() }),
+                7 => Some(ScoreRec { r: g(2), alt: g(3), extra: vec![g(1), String::new(), g(5), String::new()], result: vec![("REVEL".into(), pv(v.get(6).copied()))], ..Default::default() }),
                 _ => None,
             }
         };
         let data = match self.src.get_data(&p.vf.chr, p.vf.start, p.vf.end, None, &parse) {
             Ok(d) => d,
-            Err(e) => return Out::Error(e),
+            Err(e) => return Out::Die(e),
         };
         let pep = p.peptides().1.unwrap_or_default();
         for d in data {
@@ -416,25 +430,28 @@ impl Plugin for AlphaMissense {
             let mut r = v.get(2).copied().unwrap_or("").to_string();
             let mut alt = v.get(3).copied().unwrap_or("").to_string();
             trim_first_base(&mut start, &mut r, &mut alt);
-            let result = colnames.iter().enumerate().filter_map(|(i, c)| v.get(4 + i).map(|x| (c.clone(), x.to_string()))).collect();
+            let result = colnames.iter().enumerate().map(|(i, c)| (c.clone(), pv(v.get(4 + i).copied()))).collect();
             Some(ScoreRec { start, end: start, r, alt, result, ..Default::default() })
         };
         let data = match self.src.get_data(&p.vf.chr, p.vf.start - 2, p.vf.end, None, &parse) {
             Ok(d) => d,
-            Err(e) => return Out::Error(e),
+            Err(e) => return Out::Die(e),
         };
         let (rp, ap) = p.peptides();
         let tl = p.a.r.translation_start;
         for d in data {
-            let get = |k: &str| d.result.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-            let pv = get("am_protein_variant").unwrap_or("");
+            let get = |k: &str| d.result.iter().find(|(n, _)| n == k).and_then(|(_, v)| match v {
+                V::S(s) => Some(s.as_str()),
+                _ => None,
+            });
+            let pvar = get("am_protein_variant").unwrap_or("");
             // _aminoacid_changes_match
             let ok = (|| {
-                if pv.is_empty() {
+                if pvar.is_empty() {
                     return false;
                 }
-                let (r0, a0) = (&pv[..1], &pv[pv.len() - 1..]);
-                let pos = if pv.len() >= 2 { &pv[1..pv.len() - 1] } else { "" };
+                let (r0, a0) = (&pvar[..1], &pvar[pvar.len() - 1..]);
+                let pos = if pvar.len() >= 2 { &pvar[1..pvar.len() - 1] } else { "" };
                 match (&rp, &ap, tl) {
                     (Some(r), Some(a), Some(t)) => t.to_string() == pos && r == r0 && a == a0,
                     _ => false,
@@ -453,9 +470,9 @@ impl Plugin for AlphaMissense {
                 }
             }
             if p.vf_matches(&d.r, &d.alt, d.start) {
-                let res: Vec<(String, String)> = self.cols.iter().filter_map(|c| get(c).map(|v| (c.clone(), v.to_string()))).collect();
+                let res: Vec<(String, V)> = self.cols.iter().map(|c| (c.clone(), pv(get(c)))).collect();
                 return if self.json {
-                    Out::Fields(vec![("AlphaMissense".into(), V::H(res.into_iter().map(|(k, v)| (k, V::S(v))).collect()))])
+                    Out::Fields(vec![("AlphaMissense".into(), V::H(res))])
                 } else {
                     fields(&res)
                 };
@@ -474,7 +491,7 @@ struct Mpc {
 }
 
 fn mpc(_: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
-    let mut src = TabixSource::open(&files_from_params(&params))?.no_expand();
+    let mut src = TabixSource::open_lazy(&files_from_params(&params)).no_expand();
     src.user_params(&params_to_hash(&params)?);
     Ok(Box::new(Mpc { src }))
 }
@@ -510,13 +527,13 @@ impl Plugin for Mpc {
                 end: pos,
                 alt: v.get(3).copied().unwrap_or("").to_string(),
                 extra: vec![v.get(5).copied().unwrap_or("").to_string()],
-                result: vec![("MPC".into(), v.last().copied().unwrap_or("").to_string())],
+                result: vec![("MPC".into(), pv(v.last().copied()))],
                 ..Default::default()
             })
         };
         let data = match self.src.get_data(&vf.chr, vf.start, vf.end, None, &parse) {
             Ok(d) => d,
-            Err(e) => return Out::Error(e),
+            Err(e) => return Out::Die(e),
         };
         match data.into_iter().find(|d| d.start == vf.start && d.alt == allele && d.extra[0] == t.id) {
             Some(d) => fields(&d.result),
@@ -560,17 +577,340 @@ impl Plugin for ClinPred {
                 start: pos,
                 end: pos,
                 alt: v.get(3).copied().unwrap_or("").to_string(),
-                result: vec![("ClinPred".into(), v.get(4).copied().unwrap_or("").to_string())],
+                result: vec![("ClinPred".into(), pv(v.get(4).copied()))],
                 ..Default::default()
             })
         };
         let data = match self.src.get_data(&p.vf.chr, s, e, None, &parse) {
             Ok(d) => d,
-            Err(e) => return Out::Error(e),
+            Err(e) => return Out::Die(e),
         };
         match data.into_iter().find(|d| &d.alt == allele && d.start == s && d.end == e) {
             Some(d) => fields(&d.result),
             None => Out::none(),
+        }
+    }
+}
+
+fn snv_allele(p: &Pctx) -> Option<String> {
+    let mut a = p.a.allele.clone();
+    if p.vf.strand < 0 {
+        a = crate::seq::revcomp(&a);
+    }
+    (a.len() == 1 && b"ACGT".contains(&a.as_bytes()[0])).then_some(a)
+}
+
+fn col<'a>(v: &[&'a str], i: usize) -> Option<&'a str> {
+    v.get(i).copied()
+}
+
+fn num_col(v: &[&str], i: usize) -> i64 {
+    crate::perl::num(v.get(i).copied().unwrap_or("")) as i64
+}
+
+// -------------------------------------------------------------- BayesDel
+
+struct BayesDel {
+    src: TabixSource<ScoreRec>,
+}
+
+fn bayesdel(_: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let h = params_to_hash(&params)?;
+    let mut files = Vec::new();
+    if let Some(f) = h.get("file") {
+        if !std::path::Path::new(f).exists() {
+            return Err("ERROR: BayesDel file not not found!\n".into());
+        }
+        files.push(f.clone());
+    }
+    let src = TabixSource::open(&files)?.no_expand();
+    if src.files.first().is_none_or(|f| f.header.is_empty()) {
+        return Err(format!("ERROR: Could not read headers from {}\n", h.get("file").map(|s| s.as_str()).unwrap_or("")));
+    }
+    Ok(Box::new(BayesDel { src }))
+}
+
+impl Plugin for BayesDel {
+    fn name(&self) -> &str {
+        "BayesDel"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        vec![("BayesDel".into(), "Deleteriousness meta-score".into())]
+    }
+    fn feature_types(&self) -> Vec<&'static str> {
+        vec!["Feature", "Intergenic"]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let vf = p.vf;
+        let (s, e) = (vf.start.min(vf.end), vf.start.max(vf.end));
+        let (mut r, mut a) = (vf.ref_allele(), p.a.allele.clone());
+        if vf.strand == -1 {
+            r = crate::seq::revcomp(&r);
+            a = crate::seq::revcomp(&a);
+        }
+        let parse = |l: &str, _: &TabixFile| -> Option<ScoreRec> {
+            let v: Vec<&str> = l.split('\t').collect();
+            let pos = num_col(&v, 1);
+            Some(ScoreRec { start: pos, end: pos, r: col(&v, 2).unwrap_or("").into(), alt: col(&v, 3).unwrap_or("").into(), result: vec![("BayesDel".into(), pv(col(&v, 4)))], ..Default::default() })
+        };
+        match self.src.get_data(&vf.chr, s, e, None, &parse) {
+            Ok(d) => match d.into_iter().find(|d| d.start == s && d.r == r && d.alt == a) {
+                Some(d) => fields(&d.result),
+                None => Out::none(),
+            },
+            Err(e) => Out::Die(e),
+        }
+    }
+}
+
+// ------------------------------------------------------------ FATHMM_MKL
+
+struct FathmmMkl {
+    src: TabixSource<ScoreRec>,
+}
+
+fn fathmm_mkl(_: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    Ok(Box::new(FathmmMkl { src: TabixSource::open_lazy(&files_from_params(&params)).no_expand() }))
+}
+
+impl Plugin for FathmmMkl {
+    fn name(&self) -> &str {
+        "FATHMM_MKL"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        vec![("FATHMM_MKL_C".into(), "FATHMM-MKL coding score".into()), ("FATHMM_MKL_NC".into(), "FATHMM-MKL non-coding score".into())]
+    }
+    fn feature_types(&self) -> Vec<&'static str> {
+        vec!["Feature", "Intergenic"]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let vf = p.vf;
+        if vf.start != vf.end {
+            return Out::none();
+        }
+        let (s, e) = (vf.start, vf.end + 1);
+        let parse = |l: &str, _: &TabixFile| -> Option<ScoreRec> {
+            let v: Vec<&str> = l.split('\t').collect();
+            Some(ScoreRec {
+                start: num_col(&v, 1),
+                end: num_col(&v, 2) - 1,
+                alt: col(&v, 4).unwrap_or("").into(),
+                result: vec![("FATHMM_MKL_C".into(), pv(col(&v, 7))), ("FATHMM_MKL_NC".into(), pv(col(&v, 5)))],
+                ..Default::default()
+            })
+        };
+        let data = match self.src.get_data(&vf.chr, s, e, None, &parse) {
+            Ok(d) => d,
+            Err(e) => return Out::Die(e),
+        };
+        let mut alleles = p.alt_alleles();
+        for d in data {
+            for a in alleles.iter_mut() {
+                // reverse_comp(\$allele) aliases the list: it flips again
+                // for every data line
+                if vf.strand < 0 {
+                    *a = crate::seq::revcomp(a);
+                }
+                if d.start == s && *a == d.alt {
+                    return fields(&d.result);
+                }
+            }
+        }
+        Out::none()
+    }
+}
+
+// ------------------------------------------------------------------- MTR
+
+#[derive(Clone)]
+struct MtrRec {
+    pos: i64,
+    vals: Vec<(String, String)>,
+}
+impl Rec for MtrRec {
+    fn start(&self) -> i64 {
+        self.pos
+    }
+    fn end(&self) -> i64 {
+        self.pos
+    }
+}
+
+struct Mtr {
+    src: TabixSource<MtrRec>,
+    headers: Vec<String>,
+}
+
+fn mtr(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let file = params.first().cloned().unwrap_or_default();
+    let src = TabixSource::open(&[file])?;
+    if cfg.s("assembly") != Some("GRCh37") {
+        return Err("Assembly is not GRCh37, MTR only works with GRCh37. \n".into());
+    }
+    let headers: Vec<String> = src.files[0].header.last().map(|l| l.trim_start_matches('#').split_whitespace().map(String::from).collect()).unwrap_or_default();
+    if !headers.iter().any(|h| h == "Genomic_position") {
+        return Err("Required header Genomic_position not found.\n".into());
+    }
+    Ok(Box::new(Mtr { src, headers }))
+}
+
+impl Plugin for Mtr {
+    fn name(&self) -> &str {
+        "MTR"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        vec![
+            ("MTR".into(), "MTR score".into()),
+            ("FDR".into(), "MTR false discovery rate adjusted binomial exact test.".into()),
+            ("MTR_centile".into(), "MTR gene-specific percentile".into()),
+        ]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let vf = p.vf;
+        let Some(allele) = snv_allele(p) else { return Out::none() };
+        let Some(t) = p.transcript() else { return Out::none() };
+        let headers = self.headers.clone();
+        let parse = move |l: &str, _: &TabixFile| -> Option<MtrRec> {
+            let l = l.trim_end_matches('\r');
+            let v: Vec<&str> = l.split('\t').collect();
+            let vals: Vec<(String, String)> = headers.iter().enumerate().filter_map(|(i, h)| v.get(i).map(|x| (h.clone(), x.to_string()))).collect();
+            let pos = vals.iter().find(|(k, _)| k == "Genomic_position").map(|(_, x)| crate::perl::num(x) as i64).unwrap_or(0);
+            Some(MtrRec { pos, vals })
+        };
+        let data = match self.src.get_data(&vf.chr, vf.start, vf.end, None, &parse) {
+            Ok(d) => d,
+            Err(e) => return Out::Die(e),
+        };
+        let g = |d: &MtrRec, k: &str| d.vals.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        for d in data {
+            if d.pos == vf.start && d.pos == vf.end && g(&d, "alt").as_deref() == Some(&allele) && g(&d, "Feature").as_deref() == Some(t.id.as_str()) {
+                let out = ["MTR", "FDR", "MTR_centile"]
+                    .iter()
+                    .filter_map(|k| g(&d, k).filter(|v| v != ".").map(|v| (k.to_string(), V::S(v))))
+                    .collect();
+                return Out::Fields(out);
+            }
+        }
+        Out::none()
+    }
+}
+
+// ---------------------------------------------------------------- CAPICE
+
+struct Capice {
+    src: TabixSource<ScoreRec>,
+}
+
+fn capice(_: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let h = params_to_hash(&params)?;
+    let files: Vec<String> = if h.is_empty() { params.clone() } else { h.values().cloned().collect() };
+    if files.is_empty() {
+        return Err("ERROR: No CAPICE files specified\n".into());
+    }
+    let mut src = TabixSource::open(&files)?.no_expand();
+    src.user_params(&h);
+    Ok(Box::new(Capice { src }))
+}
+
+/// chrom, start, ref, alt, score with the first base trimmed off indels
+fn parse_pos_ref_alt(l: &str, key: &str, score_col: usize) -> ScoreRec {
+    let v: Vec<&str> = l.split('\t').collect();
+    let mut start = num_col(&v, 1);
+    let mut r = col(&v, 2).unwrap_or("").to_string();
+    let mut alt = col(&v, 3).unwrap_or("").to_string();
+    trim_first_base(&mut start, &mut r, &mut alt);
+    ScoreRec { start, end: start, r, alt, result: vec![(key.into(), pv(col(&v, score_col)))], ..Default::default() }
+}
+
+impl Plugin for Capice {
+    fn name(&self) -> &str {
+        "CAPICE"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        vec![("CAPICE_SCORE".into(), "CAPICE score to predict the pathogenicity of SNVs and InDels".into())]
+    }
+    fn feature_types(&self) -> Vec<&'static str> {
+        vec!["Feature", "Intergenic"]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let parse = |l: &str, _: &TabixFile| Some(parse_pos_ref_alt(l, "CAPICE_SCORE", 4));
+        match self.src.get_data(&p.vf.chr, p.vf.start - 2, p.vf.end, None, &parse) {
+            Ok(d) => match d.into_iter().find(|d| p.vf_matches(&d.r, &d.alt, d.start)) {
+                Some(d) => fields(&d.result),
+                None => Out::none(),
+            },
+            Err(e) => Out::Die(e),
+        }
+    }
+}
+
+// ------------------------------------------------------------------- EVE
+
+struct Eve {
+    src: TabixSource<ScoreRec>,
+    class_number: String,
+}
+
+fn eve(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let asm = cfg.s("assembly").or(cfg.s("human_assembly")).unwrap_or("");
+    if asm != "GRCh38" {
+        return Err("\nAssembly is not GRCh38, EVE only works with GRCh38. \n".into());
+    }
+    let h = params_to_hash(&params)?;
+    let Some(file) = h.get("file") else {
+        return Err("\nERROR: No EVE file specified\nTry using 'file=<path-to>/eve_file.vcf.gz'\n".into());
+    };
+    let src = TabixSource::open(&[file.clone()])?.no_expand();
+    let valid = ["10", "20", "25", "30", "40", "50", "60", "70", "75", "80", "90"];
+    let class_number = match h.get("class_number") {
+        Some(c) if valid.contains(&c.as_str()) => c.clone(),
+        Some(c) => {
+            return Err(format!("\nERROR: This class_number: '{c}' does not exists.\nTry any of these numbers: {}", valid.join(", ")));
+        }
+        None => "75".into(),
+    };
+    Ok(Box::new(Eve { src, class_number }))
+}
+
+impl Plugin for Eve {
+    fn name(&self) -> &str {
+        "EVE"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        vec![
+            ("EVE_SCORE".into(), "Score from EVE model".into()),
+            ("EVE_CLASS".into(), format!("Classification (Benign, Uncertain, or Pathogenic) when setting {}% as uncertain", self.class_number)),
+        ]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        if !p.has_term("missense_variant") {
+            return Out::none();
+        }
+        let cn = self.class_number.clone();
+        let parse = move |l: &str, _: &TabixFile| -> Option<ScoreRec> {
+            let v: Vec<&str> = l.split('\t').collect();
+            let info = col(&v, 7).unwrap_or("");
+            // EVE=(.*?);  and  Class75=(.*?)([;]|$)
+            let score = info.find("EVE=").and_then(|i| info[i + 4..].find(';').map(|j| info[i + 4..i + 4 + j].to_string()));
+            let key = format!("Class{cn}=");
+            let class = info.find(&key).map(|i| {
+                let r = &info[i + key.len()..];
+                r.split(';').next().unwrap_or("").to_string()
+            });
+            Some(ScoreRec {
+                start: num_col(&v, 1),
+                r: col(&v, 3).unwrap_or("").into(),
+                alt: col(&v, 4).unwrap_or("").into(),
+                result: vec![("EVE_SCORE".into(), pv(score.as_deref())), ("EVE_CLASS".into(), pv(class.as_deref()))],
+                ..Default::default()
+            })
+        };
+        match self.src.get_data(&p.vf.chr, p.vf.start - 2, p.vf.end, None, &parse) {
+            Ok(d) => match d.into_iter().find(|d| p.vf_matches(&d.r, &d.alt, d.start)) {
+                Some(d) => fields(&d.result),
+                None => Out::none(),
+            },
+            Err(e) => Out::Die(e),
         }
     }
 }

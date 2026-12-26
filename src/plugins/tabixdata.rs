@@ -122,11 +122,26 @@ pub struct TabixSource<T> {
     pub expand_right: i64,
     pub cache_size: usize,
     cache: Mutex<HashMap<Option<usize>, Cache<T>>>,
+    /// files() checks the files when data is first read: a bad file makes
+    /// every run fail rather than the plugin
+    err: Option<String>,
 }
 
 impl<T: Rec> TabixSource<T> {
     pub fn new(files: Vec<TabixFile>) -> TabixSource<T> {
-        TabixSource { files, expand_left: 0, expand_right: 1_000_000, cache_size: 1, cache: Mutex::new(HashMap::new()) }
+        TabixSource { files, expand_left: 0, expand_right: 1_000_000, cache_size: 1, cache: Mutex::new(HashMap::new()), err: None }
+    }
+
+    /// Files from BaseVepTabixPlugin::files, checked on first use.
+    pub fn open_lazy(paths: &[String]) -> TabixSource<T> {
+        match Self::open(paths) {
+            Ok(s) => s,
+            Err(e) => {
+                let mut s = Self::new(vec![]);
+                s.err = Some(e);
+                s
+            }
+        }
     }
 
     pub fn open(paths: &[String]) -> Result<TabixSource<T>, String> {
@@ -163,6 +178,9 @@ impl<T: Rec> TabixSource<T> {
 
     /// BaseVepTabixPlugin::get_data; `file` limits it to one file.
     pub fn get_data(&self, c: &str, s: i64, e: i64, file: Option<usize>, parse: &dyn Fn(&str, &TabixFile) -> Option<T>) -> Result<Vec<T>, String> {
+        if let Some(e) = &self.err {
+            return Err(e.clone());
+        }
         if c.is_empty() {
             return Err("ERROR: No chromosome specified\n".into());
         }

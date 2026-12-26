@@ -23,6 +23,8 @@ pub enum V {
     Raw(String),
     /// A nested hash (plugin results in JSON output).
     H(Vec<(String, V)>),
+    /// undef (a plugin result without a value)
+    Undef,
 }
 
 impl V {
@@ -35,6 +37,7 @@ impl V {
             V::S(s) | V::Raw(s) => s.clone(),
             V::L(l) => l.join(sep),
             V::H(_) => "HASH".into(),
+            V::Undef => String::new(),
         }
     }
 }
@@ -1886,7 +1889,7 @@ pub fn vep_line(h: &Hash, oc: &OutCfg) -> String {
 
 /// Tab::output_hash_to_line
 pub fn tab_line(h: &Hash, oc: &OutCfg) -> String {
-    oc.fields.iter().map(|c| h.get(c).map(|v| v.join(",")).unwrap_or_else(|| "-".into())).collect::<Vec<_>>().join("\t")
+    oc.fields.iter().map(|c| h.get(c).filter(|v| !matches!(v, V::Undef)).map(|v| v.join(",")).unwrap_or_else(|| "-".into())).collect::<Vec<_>>().join("\t")
 }
 
 fn collapse_ws(s: &str) -> String {
@@ -1910,7 +1913,7 @@ fn collapse_ws(s: &str) -> String {
 pub fn vcf_chunk(h: &Hash, oc: &OutCfg, strand: i64) -> String {
     let mut parts = Vec::with_capacity(oc.fields.len());
     for col in &oc.fields {
-        let raw = h.get(col).map(|v| v.join("&"));
+        let raw = h.get(col).filter(|v| !matches!(v, V::Undef)).map(|v| v.join("&"));
         match raw {
             Some(d) if !d.is_empty() && d != "0" => {
                 let mut d = d;
@@ -1960,6 +1963,7 @@ fn v_to_j(v: &V) -> J {
         V::L(l) => J::A(l.iter().map(|s| J::S(s.clone())).collect()),
         V::Raw(r) => J::Raw(r.clone()),
         V::H(h) => J::O(h.iter().map(|(k, v)| (k.clone(), v_to_j(v))).collect()),
+        V::Undef => J::Null,
     }
 }
 
@@ -2025,7 +2029,9 @@ fn json_vfoa(h: Hash) -> (String, Vec<String>, BTreeMap<String, J>) {
                 continue;
             }
         }
-        m.insert(lk, v_to_j(&v));
+        if !matches!(v, V::Undef) {
+            m.insert(lk, v_to_j(&v));
+        }
     }
     let ftype = ftype.replacen("feature", "_feature", 1);
     for tool in ["sift", "polyphen"] {
