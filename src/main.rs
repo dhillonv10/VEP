@@ -213,9 +213,8 @@ fn run(cli: Cli) -> Result<(), String> {
         if line.trim().is_empty() {
             continue;
         }
+        // Non-variant sites (ALT '.') and malformed lines are skipped, as in VEP.
         let Some(v) = vcf::parse_record(&line) else {
-            w(&mut out, &line)?;
-            w(&mut out, "\n")?;
             continue;
         };
         n_var += 1;
@@ -275,7 +274,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 let sq = match (cd.seqs.get(&ti), &chrom_seq) {
                     (Some(s), _) => s.clone(),
                     (None, Some(cs)) => {
-                        let s = Arc::new(tr.build_seqs(cs));
+                        let s = Arc::new(tr.build_seqs(cs, cli.gff_vep_compat));
                         cd.seqs.insert(ti, s.clone());
                         s
                     }

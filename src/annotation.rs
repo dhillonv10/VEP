@@ -270,7 +270,7 @@ pub fn load(path: &Path, vep_compat: bool) -> Result<(Vec<Transcript>, LoadStats
             }
         }
         for (ti, gi) in tr_list {
-            if let Some(t) = build_transcript(fmt, &recs, &children, ti, gi, &short_name) {
+            if let Some(t) = build_transcript(vep_compat, fmt, &recs, &children, ti, gi, &short_name) {
                 out.push(t);
             }
         }
@@ -280,6 +280,7 @@ pub fn load(path: &Path, vep_compat: bool) -> Result<(Vec<Transcript>, LoadStats
 }
 
 fn build_transcript(
+    vep_compat: bool,
     fmt: Format,
     recs: &[Rec],
     children: &[Vec<usize>],
@@ -451,8 +452,13 @@ fn build_transcript(
             region_end,
             start_exon_phase: ex[fe].phase,
             protein_id: first.attrs.get("protein_id").cloned(),
-            // VEP (BaseGXF.pm) always creates GFF/GTF translations with -VERSION => 1
-            protein_version: Some("1".to_string()),
+            // VEP (BaseGXF.pm) always creates GFF/GTF translations with
+            // -VERSION => 1; by default use the real version from the CDS.
+            protein_version: if vep_compat {
+                Some("1".to_string())
+            } else {
+                first.attrs.get("version").cloned().or_else(|| first.attrs.get("protein_version").cloned())
+            },
         });
     }
     if t.biotype == "protein_coding" && t.exons.is_empty() {

@@ -254,7 +254,13 @@ impl Transcript {
         self.first_exon_phase.max(0) as i64
     }
 
-    pub fn build_seqs(&self, chrom: &[u8]) -> TrSeqs {
+    /// Build the sequences the predicates need. With `vep_compat`, the UTR
+    /// sequences of minus-strand transcripts reproduce a VEP 115 GFF/FASTA
+    /// mode bug: BaseTranscriptVariation::_generic_utr transfers the
+    /// transcript onto its reverse-strand feature slice and the FASTA-backed
+    /// slice then reads each exon from the mirror-image genomic interval
+    /// [tr.start + tr.end - exon.end, tr.start + tr.end - exon.start].
+    pub fn build_seqs(&self, chrom: &[u8], vep_compat: bool) -> TrSeqs {
         let mut spliced = String::with_capacity(self.length as usize);
         for e in &self.exons {
             let s = subseq(chrom, e.start, e.end);
@@ -278,8 +284,14 @@ impl Transcript {
             if c.start_exon_phase > 0 {
                 t = "N".repeat(c.start_exon_phase as usize) + &t;
             }
-            let five = if s > 1 { sp.get(..(s - 1) as usize).unwrap_or("").to_string() } else { String::new() };
-            let three = sp.get(e as usize..).unwrap_or("").to_string();
+            let utr_src: String = if vep_compat && self.strand == -1 {
+                let m = self.start + self.end;
+                self.exons.iter().map(|ex| revcomp(&subseq(chrom, m - ex.end, m - ex.start))).collect()
+            } else {
+                sp.clone()
+            };
+            let five = if s > 1 { utr_src.get(..(s - 1) as usize).unwrap_or("").to_string() } else { String::new() };
+            let three = utr_src.get(e as usize..).unwrap_or("").to_string();
             seqs.five_utr = if five.is_empty() { None } else { Some(five) };
             seqs.three_utr = if three.is_empty() { None } else { Some(three) };
             seqs.peptide = translate_transcript(self.codon_table, &t);
