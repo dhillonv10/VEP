@@ -538,4 +538,70 @@ with open(p, "w") as fh:
         fh.write("21\t%d\t%d\t%s\t%s\t%d\t%d\t%d\t%s\t%s\t%s\n" % row)
 bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "3")
 
+# AVADA: VCF-like rows with PMIDs and the gene they were found for
+gene_iv_ids = [(st, en, gid, n) for gid, (n, st, en) in genes.items()]
+def gene_ids_at(pos):
+    return [(gid, n) for st, en, gid, n in gene_iv_ids if st <= pos <= en]
+p = os.path.join(out, "avada.vcf")
+with open(p, "w") as fh:
+    fh.write("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
+    rows = []
+    for pos, r, a in sites:
+        here = gene_ids_at(pos)
+        if not here or rnd.random() < 0.3:
+            continue
+        for _ in range(rnd.randint(1, 3)):
+            gid, n = rnd.choice(here)
+            info = ["PMID=%d" % rnd.randint(10 ** 7, 4 * 10 ** 7)]
+            if rnd.random() < 0.9:
+                info.append("ENSEMBL_ID=" + (gid if rnd.random() < 0.8 else "ENSG00000000001"))
+            if n and rnd.random() < 0.9:
+                info.append("GENE_SYMBOL=" + n)
+            info.append("REFSEQ_ID=NM_%06d.1" % rnd.randint(1, 999999))
+            info.append("ORIGINAL_VARIANT_STRING=c.%d%s>%s" % (rnd.randint(1, 3000), r[:1], a[:1]))
+            rows.append((pos, r, rnd.choice([a, a, a, "N"]), ";".join(info)))
+        # (no repeated rows: in JSON VEP finds repeats by joining hash
+        # values, which depends on Perl's hash order)
+    for pos, r, a, info in sorted(set(rows)):
+        fh.write("21\t%d\t.\t%s\t%s\t.\t.\t%s\n" % (pos, r, a, info))
+bgzip_tabix(p, "-p", "vcf")
+
+# Mastermind: VCF on RefSeq chromosome names, MMID3 keys of every kind
+def comp(s):
+    return s[::-1].translate(str.maketrans("ACGT", "TGCA"))
+p = os.path.join(out, "mastermind.vcf")
+with open(p, "w") as fh:
+    fh.write("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
+    rows = []
+    for pos, alt, tr, ra, aa, pp, csq in miss:
+        if rnd.random() < 0.3:
+            continue
+        g = rnd.choice(names)
+        pn = pp.split("-")[0]
+        kind = rnd.random()
+        if kind < 0.5:
+            key = "%s:%s%s%s" % (g, ra, pn, aa)
+        elif kind < 0.6:
+            key = "%s:%s%sX" % (g, ra, pn)
+        elif kind < 0.7:
+            key = "%s:%s%sfs" % (g, ra, pn)
+        elif kind < 0.8:
+            key = "%s:%s%d%s" % (g, ra, int(pn) + 1, aa)
+        else:
+            key = "%s:%s%s%s,%s:UTR" % (g, ra, pn, aa, g)
+        r = ref_at(pos)
+        if rnd.random() < 0.15:
+            r, alt = comp(r), comp(alt)
+        rows.append((pos, r, alt, key))
+    for pos, r, a in sites:
+        if rnd.random() < 0.25:
+            continue
+        g = rnd.choice(names)
+        key = rnd.choice(["%s:UTR", "%s:UTRs", "%s:UTRi", "%s:IVS3sd", "%s:E4int", "%s:L%dfs" % ("%s", rnd.randint(1, 900)), "%s:Q%dX" % ("%s", rnd.randint(1, 900))]) % g
+        rows.append((pos, r, a, key))
+    for pos, r, a, key in sorted(set(rows)):
+        info = "MMCNT1=%d;MMCNT2=%d;MMCNT3=%d;MMID3=%s" % (rnd.randint(0, 9), rnd.randint(0, 20), rnd.randint(0, 40), key)
+        fh.write("NC_000021.9\t%d\t.\t%s\t%s\t.\t.\t%s\n" % (pos, r, a, info))
+bgzip_tabix(p, "-p", "vcf")
+
 print("plugin test data in", out)

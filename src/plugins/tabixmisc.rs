@@ -1,5 +1,6 @@
 //! Tabix-file lookups keyed on variant and feature: TranscriptAnnotator.
 
+use std::collections::HashMap;
 use super::scores::pv;
 use super::tabixdata::{Rec, TabixFile, TabixSource};
 use super::{params_to_hash, Out, Pctx, Plugin};
@@ -14,6 +15,8 @@ pub fn registry() -> Vec<(&'static str, super::Ctor)> {
         ("PON_P2", pon_p2),
         ("Enformer", enformer),
         ("satMutMPRA", sat_mut_mpra),
+        ("AVADA", avada),
+        ("Mastermind", mastermind),
     ]
 }
 
@@ -899,5 +902,427 @@ impl Plugin for SatMutMpra {
         } else {
             Out::Fields(vec![("satMutMPRA".into(), V::L(res_s))])
         }
+    }
+}
+
+// ----------------------------------------------------------------- AVADA
+
+struct Avada {
+    src: TabixSource<MapRec>,
+    feature_match_by: Option<String>,
+    variant_string: bool,
+    json: bool,
+}
+
+fn avada(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let h = params_to_hash(&params)?;
+    let Some(file) = h.get("file").cloned() else {
+        return Err("\n  ERROR: No file specified\nTry using 'AVADA,file=path/to/file.tsv.gz'\n".into());
+    };
+    let mut src = TabixSource::open(&[file])?.no_expand();
+    src.user_params(&h);
+    let fmb = h.get("feature_match_by").cloned();
+    if fmb.as_deref() == Some("refseq_id") && cfg.s("refseq").is_none() && cfg.s("merged").is_none() {
+        return Err("\n ERROR: Matching by Refseq ID requires the option --refseq or --merged \n".into());
+    }
+    Ok(Box::new(Avada {
+        src,
+        feature_match_by: fmb.filter(|f| crate::perl::truthy(Some(f))),
+        variant_string: h.get("original_variant_string").is_some_and(|v| crate::perl::truthy(Some(v))),
+        json: cfg.s("output_format") == Some("json") || cfg.on("json"),
+    }))
+}
+
+impl Avada {
+    fn out_key(&self) -> &'static str {
+        match (self.feature_match_by.is_some(), self.variant_string) {
+            (false, false) => "AVADA_PMID",
+            (false, true) => "AVADA_PMID_WITH_VARIANT",
+            (true, false) => "AVADA_PMID_WITH_FEATURE",
+            (true, true) => "AVADA_PMID_WITH_FEATURE_AND_VARIANT",
+        }
+    }
+}
+
+impl Plugin for Avada {
+    fn name(&self) -> &str {
+        "AVADA"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        let d = match self.out_key() {
+            "AVADA_PMID" => "PubMed ID evidence for the variant as reported by AVADA",
+            "AVADA_PMID_WITH_VARIANT" => "PubMed ID evidence for the variant as reported by AVADA along with original variant string. The string is of format: PMID%variant_string",
+            "AVADA_PMID_WITH_FEATURE" => "PubMed ID evidence for the variant as reported by AVADA along with feature id. The string is of format: PMID%feature_id",
+            _ => "PubMed ID evidence for the variant as reported by AVADA along with feature id and original variant string. The string is of format: PMID%feature_id%variant_string",
+        };
+        vec![(self.out_key().into(), d.into())]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        if p.has_term("downstream_gene_variant") || p.has_term("upstream_gene_variant") {
+            return Out::none();
+        }
+        let Some(t) = p.transcript() else { return Out::none() };
+        let (mut s, mut e) = (p.vf.start, p.vf.end);
+        if s > e {
+            std::mem::swap(&mut s, &mut e);
+        }
+        let parse = |l: &str, _: &TabixFile| -> Option<MapRec> {
+            let v: Vec<&str> = l.split('\t').collect();
+            let g = |i: usize| v.get(i).copied().unwrap_or("");
+            let (mut pmid, mut gid, mut sym, mut rs, mut ovs): (Option<&str>, Option<&str>, Option<&str>, Option<&str>, Option<&str>) = (None, None, None, None, None);
+            for val in g(7).split(';') {
+                if val.contains("PMID") {
+                    pmid = Some(val);
+                }
+                if val.contains("ENSEMBL_ID") {
+                    gid = Some(val);
+                }
+                if val.contains("GENE_SYMBOL") {
+                    sym = Some(val);
+                }
+                if val.contains("REFSEQ_ID") {
+                    rs = Some(val);
+                }
+                if val.contains("ORIGINAL_VARIANT_STRING") {
+                    ovs = Some(val);
+                }
+            }
+            let strip = |x: Option<&str>, pre: &str| x.map(|x| x.replacen(pre, "", 1));
+            Some(MapRec {
+                start: crate::perl::num(g(1)) as i64,
+                end: crate::perl::num(g(1)) as i64,
+                vals: vec![
+                    ("AVADA_ALT".into(), Some(g(4).to_string())),
+                    ("AVADA_PMID".into(), strip(pmid, "PMID=")),
+                    ("AVADA_ENSEMBL_ID".into(), strip(gid, "ENSEMBL_ID=")),
+                    ("AVADA_GENE_SYMBOL".into(), strip(sym, "GENE_SYMBOL=")),
+                    ("AVADA_REFSEQ_ID".into(), strip(rs, "REFSEQ_ID=")),
+                    ("AVADA_VARIANT_STRING".into(), strip(ovs, "ORIGINAL_VARIANT_STRING=")),
+                ],
+            })
+        };
+        let get = |d: &MapRec, k: &str| d.vals.iter().find(|(x, _)| x == k).and_then(|(_, v)| v.clone());
+        let fetch = || self.src.get_data(&p.vf.chr, s, e, None, &parse);
+        let (data, feature_key) = match self.feature_match_by.as_deref() {
+            None => (fetch(), ""),
+            Some("gene_symbol") => {
+                let sym = t.symbol.clone().unwrap_or_default();
+                (fetch().map(|d| d.into_iter().filter(|x| get(x, "AVADA_GENE_SYMBOL").unwrap_or_default() == sym).collect()), "AVADA_GENE_SYMBOL")
+            }
+            Some("ensembl_gene_id") => {
+                let g = t.gene_id.clone().unwrap_or_default();
+                (fetch().map(|d| d.into_iter().filter(|x| get(x, "AVADA_ENSEMBL_ID").unwrap_or_default() == g).collect()), "AVADA_ENSEMBL_ID")
+            }
+            // the plugin filters a list it never filled
+            Some("refseq_id") => (Ok(vec![]), "AVADA_REFSEQ_ID"),
+            Some(_) => {
+                // a die without a newline (Perl adds its source location)
+                return Out::Die("ERROR: feature_match_by can only take one of the options gene_symbol|ensembl_gene_id|refseq_id\n".into());
+            }
+        };
+        let data = match data {
+            Ok(d) => d,
+            Err(e) => return Out::Die(e),
+        };
+        let alt = &p.a.allele;
+        let mut seen = std::collections::HashSet::new();
+        let mut out: Vec<V> = Vec::new();
+        for d in &data {
+            if get(d, "AVADA_ALT").as_deref() != Some(alt.as_str()) {
+                continue;
+            }
+            let pmid = get(d, "AVADA_PMID");
+            let feat = if self.feature_match_by.is_some() { Some(get(d, feature_key)) } else { None };
+            let vs = if self.variant_string { Some(get(d, "AVADA_VARIANT_STRING")) } else { None };
+            let (key, val) = if !self.json {
+                let mut parts = vec![pmid.clone().unwrap_or_default()];
+                if let Some(f) = &feat {
+                    parts.push(f.clone().unwrap_or_default());
+                }
+                if let Some(v) = &vs {
+                    parts.push(v.clone().unwrap_or_default());
+                }
+                let j = parts.join("%");
+                (j.clone(), V::S(j))
+            } else {
+                let mut hh = vec![("avada_pmid".to_string(), pv(pmid.as_deref()))];
+                if let Some(v) = &vs {
+                    hh.push(("avada_variant_string".into(), pv(v.as_deref())));
+                }
+                if let Some(f) = &feat {
+                    hh.push(("avada_feature_id".into(), pv(f.as_deref())));
+                }
+                // VEP joins the values in hash order; any fixed order serves
+                // to find repeats
+                let k = [pmid.clone(), vs.clone().flatten(), feat.clone().flatten()].iter().map(|x| x.clone().unwrap_or_default()).collect::<Vec<_>>().join("%");
+                (k, V::H(hh))
+            };
+            if !seen.insert(key) {
+                continue;
+            }
+            out.push(val);
+        }
+        if out.is_empty() {
+            return Out::none();
+        }
+        let v = if self.json {
+            V::A(out)
+        } else {
+            V::L(out.into_iter().map(|x| x.join(",")).collect())
+        };
+        Out::Fields(vec![(self.out_key().into(), v)])
+    }
+}
+
+// ------------------------------------------------------------ Mastermind
+
+#[derive(Clone, Debug, Default)]
+struct MmRec {
+    start: i64,
+    r: String,
+    alt: String,
+    aa: Vec<String>,
+    result: Vec<(String, V)>,
+    is_fs: bool,
+    is_nonsense: bool,
+    is_only_utr: bool,
+    is_utr: bool,
+    is_other: bool,
+}
+
+impl Rec for MmRec {
+    fn start(&self) -> i64 {
+        self.start
+    }
+    fn end(&self) -> i64 {
+        // BaseVepTabixPlugin::get_end reads the absent 'end' key
+        0
+    }
+}
+
+struct Mastermind {
+    src: TabixSource<MmRec>,
+    mutation_off: bool,
+    only_mmid3: bool,
+    url: bool,
+    cache: bool,
+    synonyms_file: Option<String>,
+    syn: std::sync::Mutex<Option<HashMap<String, Vec<String>>>>,
+    syn_cache: std::sync::Mutex<HashMap<String, String>>,
+}
+
+fn mastermind(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let h = params_to_hash(&params)?;
+    let t = |x: Option<&String>| x.is_some_and(|v| crate::perl::truthy(Some(v)));
+    let (file, m, o, u) = if h.is_empty() {
+        (params.first().cloned().unwrap_or_default(), t(params.get(1)), t(params.get(2)), t(params.get(3)))
+    } else {
+        (h.get("file").cloned().unwrap_or_default(), t(h.get("mutations")), t(h.get("var_iden")), t(h.get("url")))
+    };
+    let mut src = TabixSource::open(&[file])?.no_expand();
+    src.user_params(&h);
+    Ok(Box::new(Mastermind {
+        src,
+        mutation_off: m,
+        only_mmid3: o,
+        url: u,
+        cache: cfg.on("cache"),
+        synonyms_file: cfg.s("synonyms").map(String::from),
+        syn: std::sync::Mutex::new(None),
+        syn_cache: Default::default(),
+    }))
+}
+
+impl Mastermind {
+    /// VEP's chromosome_synonyms (split on whitespace, both directions)
+    fn synonyms(&self, chr: &str) -> Vec<String> {
+        let mut g = self.syn.lock().unwrap();
+        let m = g.get_or_insert_with(|| {
+            let mut m: HashMap<String, Vec<String>> = HashMap::new();
+            if let Some(f) = &self.synonyms_file {
+                if let Ok(txt) = std::fs::read_to_string(f) {
+                    for l in txt.lines() {
+                        let mut it = l.split_whitespace();
+                        let Some(r) = it.next() else { continue };
+                        for s in it {
+                            for (a, b) in [(r, s), (s, r)] {
+                                let e = m.entry(a.to_string()).or_default();
+                                if !e.iter().any(|x| x == b) {
+                                    e.push(b.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            m
+        });
+        m.get(chr).cloned().unwrap_or_default()
+    }
+}
+
+impl Plugin for Mastermind {
+    fn name(&self) -> &str {
+        "Mastermind"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        let mut h = Vec::new();
+        if !self.only_mmid3 {
+            h.push(("Mastermind_counts".into(), "Mastermind number of citations in the medical literature. Output includes three unique counts: MMCNT1|MMCNT2|MMCNT3. MMCNT1 - Count of Mastermind articles with cDNA matches for this specific variant; MMCNT2 - Count of Mastermind articles with variants either explicitly matching at the cDNA level or given only at protein level; MMCNT3 - Count of Mastermind articles including other DNA-level variants resulting in the same amino acid change.".into()));
+        }
+        h.push(("Mastermind_MMID3".into(), "Mastermind MMID3 variant identifier(s), as gene:key. Link to the Genomenon Mastermind Genomic Search Engine.".into()));
+        if self.url {
+            h.push(("Mastermind_URL".into(), "Mastermind URL".into()));
+        }
+        h
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let Some(t) = p.transcript() else { return Out::none() };
+        let vf = p.vf;
+        let chr = vf.chr.clone();
+        let cached = self.syn_cache.lock().unwrap().get(&chr).cloned();
+        let new_chr = match cached {
+            Some(c) => c,
+            None => {
+                if !self.cache {
+                    return Out::none();
+                }
+                let mut nc: Vec<String> = self.synonyms(&chr).into_iter().filter(|s| s.contains("NC_")).collect();
+                if nc.is_empty() && chr.starts_with("chr") {
+                    let tmp = regex::Regex::new("(?i)^chr").unwrap().replace(&chr, "").into_owned();
+                    nc = self.synonyms(&tmp).into_iter().filter(|s| s.contains("NC_")).collect();
+                }
+                let Some(c) = nc.into_iter().next() else { return Out::none() };
+                self.syn_cache.lock().unwrap().insert(chr.clone(), c.clone());
+                c
+            }
+        };
+        let (only_mmid3, url) = (self.only_mmid3, self.url);
+        let parse = move |l: &str, _: &TabixFile| -> Option<MmRec> {
+            let v: Vec<&str> = l.split('\t').collect();
+            let g = |i: usize| v.get(i).copied().unwrap_or("");
+            let (mut c1, mut c2, mut c3, mut id) = ("", "", "", "");
+            for val in g(7).split(';') {
+                if val.contains("MMCNT1") {
+                    c1 = val;
+                }
+                if val.contains("MMCNT2") {
+                    c2 = val;
+                }
+                if val.contains("MMCNT3") {
+                    c3 = val;
+                }
+                if val.contains("MMID3") {
+                    id = val;
+                }
+            }
+            let re = |p: &str| regex::Regex::new(p).unwrap();
+            let is_fs = id.contains("fs");
+            let mut r = MmRec { start: crate::perl::num(g(1)) as i64, r: g(3).into(), alt: g(4).into(), is_fs, ..Default::default() };
+            if re("[0-9]+X").is_match(id) {
+                r.is_nonsense = true;
+            } else if re("UTR$").is_match(id) {
+                r.is_only_utr = true;
+            } else if re("UTRs|UTRi").is_match(id) {
+                r.is_utr = true;
+            } else if re("sa|sd|int|sra|srd").is_match(id) {
+                r.is_other = true;
+            }
+            let c1 = c1.replacen("MMCNT1=", "", 1);
+            let c2 = c2.replacen("MMCNT2=", "", 1);
+            let c3 = c3.replacen("MMCNT3=", "", 1);
+            let id = id.replacen("MMID3=", "", 1);
+            if !only_mmid3 {
+                r.result.push(("Mastermind_counts".into(), V::S(format!("{c1}|{c2}|{c3}"))));
+            }
+            r.result.push(("Mastermind_MMID3".into(), V::S(id.clone())));
+            let (r1, r2) = (re(r".*:[A-Za-z]+"), re(r"[A-Za-z]+|\*"));
+            let mut parts: Vec<&str> = id.split(',').collect();
+            while parts.last().is_some_and(|x| x.is_empty()) {
+                parts.pop();
+            }
+            r.aa = parts
+                .into_iter()
+                .map(|a| {
+                    let a = r1.replacen(a, 1, "").into_owned();
+                    r2.replacen(&a, 1, "").into_owned()
+                })
+                .collect();
+            if url {
+                let u: Vec<String> = id.split(',').filter(|x| !x.is_empty()).map(|x| format!("https://mastermind.genomenon.com/detail?mutation={x}")).collect();
+                r.result.push(("Mastermind_URL".into(), V::S(u.join(","))));
+            }
+            Some(r)
+        };
+        let (mut s, mut e) = (vf.start, vf.end);
+        if s > e {
+            std::mem::swap(&mut s, &mut e);
+        }
+        let data = match self.src.get_data(&new_chr, s, e, None, &parse) {
+            Ok(d) => d,
+            Err(e) => return Out::Die(e),
+        };
+        if data.is_empty() {
+            return Out::none();
+        }
+        let mut ref_allele = vf.ref_allele();
+        let mut alt_allele = p.alt_alleles().join(",");
+        let r = &p.a.r;
+        let tl_s = r.translation_start;
+        let tl_e = r.translation_end;
+        let aa_string = p.pep_allele_string();
+        let is_intron = r.in_intron;
+        let has_cdna = r.cdna_start.is_some();
+        let (utr5, utr3) = match &t.coding {
+            Some(c) => (c.cdna_coding_start > 1, c.cdna_coding_end < t.length),
+            None => (false, false),
+        };
+        let mut result: Option<Vec<(String, V)>> = None;
+        for d in &data {
+            if vf.allele_string.contains('-') {
+                let seq = p.ctx.map(|c| c.seq).filter(|s| !s.is_empty());
+                let rec = crate::genomic::to_vcf_record(vf, seq);
+                ref_allele = rec[3].clone();
+                alt_allele = rec[4].clone();
+            }
+            let ref_comp = crate::seq::revcomp(&ref_allele);
+            for alt in alt_allele.split(',') {
+                let alt_comp = crate::seq::revcomp(alt);
+                if !((ref_allele == d.r && alt == d.alt) || (ref_comp == d.r && alt_comp == d.alt)) {
+                    continue;
+                }
+                if self.mutation_off {
+                    result = Some(d.result.clone());
+                    continue;
+                }
+                for aa in &d.aa {
+                    let num = |x: &str| crate::perl::num(x) as i64;
+                    if d.is_only_utr && !is_intron && has_cdna && (utr5 || utr3) {
+                        result = Some(d.result.clone());
+                    }
+                    // `defined(grep ...)` always holds
+                    if d.is_utr {
+                        result = Some(d.result.clone());
+                    } else if d.is_fs && aa_string.is_some_and(|a| a.contains('X')) {
+                        result = Some(d.result.clone());
+                    } else if d.is_nonsense && tl_s.is_some() && aa_string.is_some_and(|a| a.contains('*')) && regex::Regex::new(r"^-?\d+$").unwrap().is_match(aa) {
+                        if tl_s == Some(num(aa)) {
+                            result = Some(d.result.clone());
+                        }
+                    } else if d.is_other && is_intron {
+                        result = Some(d.result.clone());
+                    }
+                    if aa.contains("UTR") || !has_cdna {
+                        continue;
+                    }
+                    if let (Some(ps), Some(pe)) = (tl_s, tl_e) {
+                        if ps as f64 == crate::perl::num(aa) || pe as f64 == crate::perl::num(aa) {
+                            result = Some(d.result.clone());
+                        }
+                    }
+                }
+            }
+        }
+        Out::Fields(result.unwrap_or_default())
     }
 }

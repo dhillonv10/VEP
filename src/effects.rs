@@ -347,6 +347,8 @@ pub struct TvaOut {
     pub allele_override: Option<String>,
     pub exon: Option<String>,
     pub intron: Option<String>,
+    /// TranscriptVariation::intron_number is defined
+    pub in_intron: bool,
     pub cdna_position: Option<String>,
     pub cds_position: Option<String>,
     pub protein_position: Option<String>,
@@ -1632,13 +1634,15 @@ pub fn annotate(
     out.cdna_end = t.c.cdna_e;
     out.cds_start = t.c.cds_s;
     out.cds_end = t.c.cds_e;
-    if opts.numbers {
-        if pre.exon {
-            out.exon = t.numbers(true);
+    if pre.intron {
+        let n = t.numbers(false);
+        out.in_intron = n.is_some();
+        if opts.numbers {
+            out.intron = n;
         }
-        if pre.intron {
-            out.intron = t.numbers(false);
-        }
+    }
+    if opts.numbers && pre.exon {
+        out.exon = t.numbers(true);
     }
     if out.consequences.iter().any(|c| matches!(c, Csq::Upstream | Csq::Downstream)) {
         let d = [vs - tr.start, vs - tr.end, ve - tr.start, ve - tr.end].iter().map(|x| x.abs()).min().unwrap();

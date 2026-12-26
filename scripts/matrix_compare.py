@@ -117,6 +117,9 @@ def warnings(path):
     with open(path) as f:
         # Perl's @INC list in plugin load failures is install-specific
         c = Counter(re.sub(r" \(@INC contains: .*", "", l.rstrip("\n")) for l in f if "Parent entries" not in l)
+    # Perl appends the source location to a die message without a newline
+    perl_loc = re.compile(r" at \S+\.pm line \d+(, <\S+> line \d+)?\.$")
+    c = Counter({perl_loc.sub("", k): v for k, v in c.items()})
     # Bio::EnsEMBL exception blocks: stack traces and dates are
     # install-specific, and VEP repeats a block once per distinct date
     for k in list(c):

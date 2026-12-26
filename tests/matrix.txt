@@ -200,3 +200,14 @@ pl_satmut_cols     | mixed21.vcf | --no_stats --plugin satMutMPRA,file=plugins/s
 pl_satmut_all      | mixed21.vcf | --no_stats --vcf --plugin satMutMPRA,file=plugins/satmutmpra.tsv.gz,cols=ALL
 pl_satmut_json     | mixed21.vcf | --no_stats --json --plugin satMutMPRA,file=plugins/satmutmpra.tsv.gz,cols=Value:Element:Tags
 pl_satmut_bad      | mixed21.vcf | --no_stats --plugin satMutMPRA,file=plugins/satmutmpra.tsv.gz,cols=nope
+pl_avada           | mixed21.vcf | --no_stats --plugin AVADA,file=plugins/avada.vcf.gz
+pl_avada_sym       | mixed21.vcf | --no_stats --plugin AVADA,file=plugins/avada.vcf.gz,feature_match_by=gene_symbol,original_variant_string=1
+pl_avada_gid       | mixed21.vcf | --no_stats --tab --plugin AVADA,file=plugins/avada.vcf.gz,feature_match_by=ensembl_gene_id
+pl_avada_json      | mixed21.vcf | --no_stats --json --plugin AVADA,file=plugins/avada.vcf.gz,original_variant_string=1
+pl_avada_refseq    | mixed21.vcf | --no_stats --plugin AVADA,file=plugins/avada.vcf.gz,feature_match_by=refseq_id
+pl_avada_bad       | mixed21.vcf | --no_stats --plugin AVADA,file=plugins/avada.vcf.gz,feature_match_by=nope
+pl_mastermind_off  | mixed21.vcf | --no_stats --plugin Mastermind,plugins/mastermind.vcf.gz
+h_mastermind       | mixed21.vcf | --no_stats --plugin Mastermind,plugins/mastermind.vcf.gz | h21
+h_mastermind_opts  | mixed21.vcf | --no_stats --plugin Mastermind,file=plugins/mastermind.vcf.gz,url=1,var_iden=1 | h21
+h_mastermind_mut   | mixed21.vcf | --no_stats --plugin Mastermind,plugins/mastermind.vcf.gz,1,0,1 | h21
+h_mastermind_json  | mixed21.vcf | --no_stats --json --plugin Mastermind,file=plugins/mastermind.vcf.gz | h21
