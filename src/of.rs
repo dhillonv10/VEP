@@ -334,6 +334,7 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
         is_reference: false,
         shift_3prime: oc.shift_3prime,
         shift_hgvs: oc.shift_hgvs,
+        split_piece: vf.first || vf.merge_with.is_some(),
         up: oc.up,
         down: oc.down,
         max_shift: 0,
@@ -731,7 +732,7 @@ pub fn vfoa_hash(
     if let Some(c) = ocs.first() {
         h.insert("IMPACT".into(), V::s(c.impact().as_str()));
     }
-    let mut allele = a.allele.clone();
+    let mut allele = a.r.allele_override.clone().unwrap_or_else(|| a.allele.clone());
     if oc.shift_genomic && oc.shift_3prime {
         if let Some(s) = &a.shift {
             allele = s.hgvs_allele.clone();

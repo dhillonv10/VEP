@@ -1,0 +1,10 @@
+# Known, documented divergences from VEP 115.2 in the parity matrix.
+# Format: <config> <variant id>   # reason
+#
+# vcf_flags syn15206: with --minimal --hgvs on a multi-allelic record mixing a
+# deletion, an insertion and an SNV (CCC>C,CGACC,CTC), VEP's rejoin re-runs
+# hgvs_protein on the SNV piece against the restored multi-allelic variant
+# (class "deletion", 2 bp span) and reports a frameshift HGVSp
+# (p.Gly2GlufsTer40) for what is a missense change (p.Gly2Arg, as its own
+# Consequence/Amino_acids columns say). vep-rs reports p.Gly2Arg.
+vcf_flags syn15206

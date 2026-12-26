@@ -325,6 +325,9 @@ pub fn genomic_shift(chrom: &[u8], vs: i64, ve: i64, ref_vfs: &str, alt_vfs: &st
 #[derive(Default, Clone, Debug)]
 pub struct TvaOut {
     pub consequences: Vec<Csq>,
+    /// The Allele column when VEP's --minimal rejoin pass rotated the TVA's
+    /// variation_feature_seq (shift_feature_seqs).
+    pub allele_override: Option<String>,
     pub exon: Option<String>,
     pub intron: Option<String>,
     pub cdna_position: Option<String>,
@@ -398,6 +401,9 @@ struct Tva<'a> {
     inv_shift: i64,
     /// Unshifted VF start: _intron_effects also tests the unshifted region.
     unshifted_vs: Option<i64>,
+    /// _overlaps_start_codon tests the unshifted cDNA coordinates plus the
+    /// shift length (an unmapped end counting as 0, as in Perl).
+    unshifted_cdna: Option<(Option<i64>, Option<i64>)>,
     /// Upstream/downstream predicate distances (VariationEffect globals,
     /// set from --distance, plus the VF's maximum 3' shift length).
     up_dist: i64,
@@ -582,6 +588,7 @@ impl<'a> Tva<'a> {
             down_dist,
             inv_shift: 0,
             unshifted_vs: None,
+            unshifted_cdna: None,
         };
         let (cdna, cds, c) = t.coords_at(0);
         t.cdna = cdna;
@@ -949,6 +956,10 @@ impl<'a> Tva<'a> {
 
     fn overlaps_start_codon(&self) -> bool {
         let Some(c) = &self.tr.coding else { return false };
+        if let Some((us, ue)) = self.unshifted_cdna {
+            let (s, e) = (us.unwrap_or(0) + self.inv_shift, ue.unwrap_or(0) + self.inv_shift);
+            return s != 0 && e != 0 && overlap(s, e, c.cdna_coding_start, c.cdna_coding_start + 2);
+        }
         match (self.c.cdna_s, self.c.cdna_e) {
             (Some(s), Some(e)) if s != 0 && e != 0 => overlap(s, e, c.cdna_coding_start, c.cdna_coding_start + 2),
             _ => false,
@@ -1379,6 +1390,9 @@ pub struct Options {
     pub shift_3prime: bool,
     /// --shift_hgvs (default on)
     pub shift_hgvs: bool,
+    /// The VF is a piece of a --minimal split: VEP's rejoin runs a first
+    /// output pass over it whose HGVS calls leave shifted positions behind.
+    pub split_piece: bool,
     pub up: i64,
     pub down: i64,
     /// get_max_shift_length: added to the up/downstream distances.
@@ -1397,6 +1411,7 @@ impl Default for Options {
             is_reference: false,
             shift_3prime: false,
             shift_hgvs: true,
+            split_piece: false,
             up: UPSTREAM_DISTANCE,
             down: DOWNSTREAM_DISTANCE,
             max_shift: 0,
@@ -1446,6 +1461,8 @@ pub fn annotate(
     if shifted.is_some() {
         t.inv_shift = shift.map(|s| s.length).unwrap_or(0);
         t.unshifted_vs = Some(vs);
+        let (_, _, uc) = t.coords_at(vs - t.vs);
+        t.unshifted_cdna = Some((uc.cdna_s, uc.cdna_e));
         t.compute_intron_effects();
     }
     let t0 = if shifted.is_some() {
@@ -1527,8 +1544,56 @@ pub fn annotate(
                 out.hgvs_offset = Some(offset * tr.strand);
             }
         }
+        if opts.split_piece && opts.hgvsp && !opts.is_reference && pre.coding && shifted.is_none() {
+            if let Some(sh) = shift.filter(|s| s.length != 0) {
+                second_pass_positions(&mut out, tr, sq, vs, ve, ref_vfs, alt_vfs, var_class, sh, opts);
+            }
+        }
     }
     out
+}
+
+/// VEP's rejoin of --minimal split variants renders every piece once before
+/// the real output. That first pass's hgvs_protein leaves the transcript
+/// variation's CDS and translation coordinates, and both alleles' peptides,
+/// recomputed at the 3' shifted position; the final output then shows those
+/// for CDS_position, Protein_position and Amino_acids, while cDNA_position
+/// and Codons keep their first-pass (unshifted) values.
+#[allow(clippy::too_many_arguments)]
+fn second_pass_positions(
+    out: &mut TvaOut,
+    tr: &Transcript,
+    sq: &TrSeqs,
+    vs: i64,
+    ve: i64,
+    ref_vfs: &str,
+    alt_vfs: &str,
+    var_class: &str,
+    sh: &Shift,
+    opts: &Options,
+) {
+    let off = sh.length * tr.strand;
+    let orig = if var_class == "deletion" { ref_vfs } else { alt_vfs };
+    let rotated = if tr.strand == -1 && sh.length > orig.len() as i64 { orig.to_string() } else { sh.shifted_allele.clone() };
+    let (r, a) = if var_class == "deletion" { (rotated, alt_vfs.to_string()) } else { (ref_vfs.to_string(), rotated) };
+    let ts = Tva::new_with(tr, sq, vs + off, ve + off, &r, &a, opts);
+    out.protein_position = Some(format_coords(ts.c.tl_s, ts.c.tl_e));
+    if ts.c.tl_s.unwrap_or(0) == 0 || ts.c.tl_e.unwrap_or(0) == 0 {
+        // hgvs_protein returned before recomputing the peptides
+        return;
+    }
+    out.cds_position = Some(format_coords(ts.c.cds_s, ts.c.cds_e));
+    // shift_feature_seqs rotates variation_feature_seq too
+    let n = if tr.strand == -1 { seq_length(alt_vfs).unwrap_or(0) - sh.length } else { sh.length };
+    if n > 0 && alt_vfs != "-" && !alt_vfs.is_empty() {
+        let len = alt_vfs.len() as i64;
+        let k = (n % len) as usize;
+        out.allele_override = Some(format!("{}{}", &alt_vfs[k..], &alt_vfs[..k]));
+    }
+    out.amino_acids = match (ts.alt_pep.as_deref().filter(|s| !s.is_empty()), ts.ref_pep.as_deref().filter(|s| !s.is_empty())) {
+        (Some(a), Some(r)) => Some(if r != a { format!("{r}/{a}") } else { a.to_string() }),
+        _ => None,
+    };
 }
 
 pub struct HgvsCtx<'a> {

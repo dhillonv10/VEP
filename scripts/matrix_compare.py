@@ -123,9 +123,28 @@ def stats_norm(lines):
     for l in lines:
         if re.match(r"^(Start time|End time|Run time|Command line options|VEP version|vep-rs version|Input file|Output file)\t", l):
             continue
-        l = re.sub(r"<td>(Start time|End time|Run time|Command line options|VEP version \(API\)|vep-rs version|Input file|Output file)</td><td>.*?</td>", "", l)
+        l = re.sub(r"<tr><td>(Start time|End time|Run time|Command line options|VEP version \(API\)|vep-rs version|Input file|Output file)</td><td>.*?</td></tr>", "", l)
         out.append(l)
     return out
+
+
+def known_diffs():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests", "known_diffs.txt")
+    out = {}
+    if os.path.exists(path):
+        for l in open(path):
+            l = l.split("#", 1)[0].split()
+            if len(l) == 2:
+                out.setdefault(l[0], set()).add(l[1])
+    return out
+
+
+def variant_id(line):
+    if line is None:
+        return None
+    f = line.split("\t")
+    # VCF: ID is column 3; tab/default: Uploaded_variation is column 1
+    return f[2] if len(f) > 7 and re.match(r"^\S+\t\d+\t", line) else f[0]
 
 
 def main():
@@ -146,6 +165,10 @@ def main():
             n, d = compare_json(t, r)
         else:
             n, d = compare_lines(name, t, r, name in UNORDERED, verbose)
+        known = known_diffs().get(name, set())
+        nk = len(d)
+        d = [x for x in d if not (variant_id(x[1]) in known and variant_id(x[2]) in known)]
+        nk -= len(d)
         wt = warnings(os.path.join(T, name + ".out_warnings.txt"))
         wr = warnings(os.path.join(R, name + ".out_warnings.txt"))
         wd = (wt - wr) + (wr - wt)
@@ -166,7 +189,8 @@ def main():
         status = "OK" if not d and not wd else "DIFF"
         if d or wd:
             total_bad += 1
-        print(f"{name:20s} {status:4s} lines={n} diffs={len(d)} warn_diffs={sum(wd.values())}{extra}")
+        known_s = f" known={nk}" if nk else ""
+        print(f"{name:20s} {status:4s} lines={n} diffs={len(d)}{known_s} warn_diffs={sum(wd.values())}{extra}")
         if verbose:
             for i, a, b in d[:8]:
                 print(f"   @{i}\n     T: {a}\n     R: {b}")
