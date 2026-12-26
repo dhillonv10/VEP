@@ -420,4 +420,12 @@ with open(os.path.join(out, "dbNSFP4.9c_readme.txt"), "w") as fh:
 with open(os.path.join(out, "dbnsfp_repl.txt"), "w") as fh:
     fh.write("colname from to\ndefault ; ,\ndefault | &\nInterpro_domain ; :\n")
 
+# plugin data shipped with VEP_plugins (MaxEntScan's score tables, ...)
+vp = os.environ.get("VEP_PLUGINS")
+if vp:
+    for d in ("maxEntScan",):
+        link = os.path.join(out, d)
+        if os.path.isdir(os.path.join(vp, d)) and not os.path.exists(link):
+            os.symlink(os.path.join(vp, d), link)
+
 print("plugin test data in", out)

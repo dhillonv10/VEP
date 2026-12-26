@@ -164,3 +164,7 @@ pl_dbnsfp_all      | mixed21.vcf | --no_stats --plugin dbNSFP,plugins/dbNSFP4.9c
 pl_dbnsfp_repl     | mixed21.vcf | --no_stats --plugin 'dbNSFP,plugins/dbNSFP4.9c_test.txt.gz,plugins/dbnsfp_repl.txt,consequence=missense_variant&stop_gained,Interpro_domain,SIFT_pred'
 pl_dbnsfp_json     | mixed21.vcf | --no_stats --json --plugin dbNSFP,plugins/dbNSFP4.9c_test.txt.gz,transcript_match=1,SIFT_score,Interpro_domain
 pl_dbnsfp_noext    | mixed21.vcf | --no_stats --plugin dbNSFP,plugins/dbnsfp_nover.txt.gz,SIFT_score
+pl_maxentscan      | mixed21.vcf | --no_stats --plugin MaxEntScan,plugins/maxEntScan
+pl_maxentscan_all  | mixed21.vcf | --no_stats --plugin MaxEntScan,plugins/maxEntScan,SWA,NCSS
+pl_maxentscan_verb | mixed21.vcf | --no_stats --tab --plugin MaxEntScan,plugins/maxEntScan,SWA,NCSS,verbose
+pl_maxentscan_json | mixed21.vcf | --no_stats --json --plugin MaxEntScan,plugins/maxEntScan,verbose
