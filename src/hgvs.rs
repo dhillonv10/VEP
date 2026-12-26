@@ -173,7 +173,7 @@ fn parse_pos(s: &str) -> (i64, i64) {
     (first, second)
 }
 
-pub fn hgvs_transcript(t: &HgvsCtx, shift: Option<&Shift>, var_class: &str) -> Option<String> {
+pub fn hgvs_transcript(t: &HgvsCtx, shift: Option<&Shift>, var_class: &str, shift_hgvs: bool) -> Option<String> {
     let tr = t.tr;
     if t.alt_vfs.bytes().any(|b| !b"ACGTacgt-".contains(&b)) {
         return None;
@@ -191,13 +191,17 @@ pub fn hgvs_transcript(t: &HgvsCtx, shift: Option<&Shift>, var_class: &str) -> O
     if ss < 1 || se < 1 || ss > tlen || se > tlen {
         return None;
     }
+    let mut lookup_order = 1;
     if !vfs.is_empty() && tr.strand != 1 {
         vfs = revcomp(&vfs);
+        if !shift_hgvs {
+            lookup_order = -1;
+        }
     }
     if tlen < se + offset {
         return None;
     }
-    let mut n = variant_notation(&vfs, &t.sq.feature_slice, ss + offset, se + offset)?;
+    let mut n = variant_notation_display(&vfs, &t.sq.feature_slice, ss + offset, se + offset, ss + offset, se + offset, lookup_order)?;
     if n.typ != "dup" {
         n = clip_alleles(n, false);
     }

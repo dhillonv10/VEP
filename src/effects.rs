@@ -1292,7 +1292,7 @@ impl<'a> Tva<'a> {
             }
         }
         if out.is_empty() {
-            out.push(Csq::SequenceVariant);
+            out.push(Csq::Intergenic);
         }
         out.sort_by_key(|c| c.rank());
         out
@@ -1377,6 +1377,8 @@ pub struct Options {
     pub is_reference: bool,
     /// --shift_3prime 1: consequences are predicted on the shifted variant.
     pub shift_3prime: bool,
+    /// --shift_hgvs (default on)
+    pub shift_hgvs: bool,
     pub up: i64,
     pub down: i64,
     /// get_max_shift_length: added to the up/downstream distances.
@@ -1394,6 +1396,7 @@ impl Default for Options {
             remove_hgvsp_version: false,
             is_reference: false,
             shift_3prime: false,
+            shift_hgvs: true,
             up: UPSTREAM_DISTANCE,
             down: DOWNSTREAM_DISTANCE,
             max_shift: 0,
@@ -1513,7 +1516,7 @@ pub fn annotate(
         let offset = shift.map(|s| s.length).unwrap_or(0);
         let th = t0.as_ref().unwrap_or(&t);
         if opts.hgvsc && !opts.is_reference {
-            out.hgvsc = crate::hgvs::hgvs_transcript(&th.hgvs_ctx(), shift, var_class);
+            out.hgvsc = crate::hgvs::hgvs_transcript(&th.hgvs_ctx(), shift, var_class, opts.shift_hgvs);
             if offset != 0 && out.hgvsc.is_some() {
                 out.hgvs_offset = Some(offset * tr.strand);
             }

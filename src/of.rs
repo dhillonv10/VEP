@@ -90,6 +90,8 @@ pub struct OutCfg {
     pub total_length: bool,
     pub shift_3prime: bool,
     pub shift_genomic: bool,
+    /// --shift_hgvs (default on): 3' shift indels for HGVS notation
+    pub shift_hgvs: bool,
     pub shift_length: bool,
     pub hgvsp_use_prediction: bool,
     pub remove_hgvsp_version: bool,
@@ -209,6 +211,7 @@ impl OutCfg {
             total_length: cfg.on("total_length"),
             shift_3prime: cfg.on("shift_3prime"),
             shift_genomic: cfg.on("shift_genomic"),
+            shift_hgvs: cfg.s("shift_hgvs") != Some("0"),
             shift_length: cfg.on("shift_length"),
             hgvsp_use_prediction: cfg.on("hgvsp_use_prediction"),
             remove_hgvsp_version: cfg.on("remove_hgvsp_version"),
@@ -330,12 +333,13 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
         remove_hgvsp_version: oc.remove_hgvsp_version,
         is_reference: false,
         shift_3prime: oc.shift_3prime,
+        shift_hgvs: oc.shift_hgvs,
         up: oc.up,
         down: oc.down,
         max_shift: 0,
     };
     let mut opts = opts;
-    let want_shift = oc.hgvsc || oc.hgvsp || oc.shift_3prime;
+    let want_shift = ((oc.hgvsc || oc.hgvsp) && oc.shift_hgvs) || oc.shift_3prime;
     let mut out = VfAnn::default();
     if let Some(ctx) = ctx {
         let (up, down) = (oc.up, oc.down);
@@ -749,7 +753,7 @@ pub fn vfoa_hash(
     }
     if oc.hgvsg {
         let m = extra.hgvsg.get_or_insert_with(|| match ctx {
-            Some(c) => genomic::hgvs_genomic(vf, c.seq, &vf.chr),
+            Some(c) => genomic::hgvs_genomic(vf, c.seq, &vf.chr, oc.shift_hgvs),
             None => HashMap::new(),
         });
         let all: Vec<&str> = vf.allele_string.split('/').collect();

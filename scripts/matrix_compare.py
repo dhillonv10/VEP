@@ -39,6 +39,14 @@ def zyg_norm(line):
     return re.sub(r"(ZYG=)([^;\t]+)", lambda m: m.group(1) + ",".join(sorted(m.group(2).split(","))), line)
 
 
+ZYG_FIELD = re.compile(r"^[^|&:]+:(HOM|HET|HOMREF)(&[^|&:]+:(HOM|HET|HOMREF))*$")
+
+
+def csq_zyg_norm(entry):
+    # the ZYG CSQ field (sample:zygosity&...) is Perl-hash ordered
+    return "|".join("&".join(sorted(x.split("&"))) if ZYG_FIELD.match(x) else x for x in entry.split("|"))
+
+
 def vcf_norm(line, unordered):
     if line.startswith("#"):
         return line
@@ -50,7 +58,7 @@ def vcf_norm(line, unordered):
             if "=" in p:
                 k, v = p.split("=", 1)
                 if k in ("CSQ", "ANN"):
-                    v = ",".join(sorted(v.split(",")))
+                    v = ",".join(sorted(csq_zyg_norm(e) for e in v.split(",")))
                 out.append(k + "=" + v)
             else:
                 out.append(p)

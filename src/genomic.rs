@@ -134,7 +134,7 @@ fn var_allele_class(allele_string: &str) -> &'static str {
 
 /// VariationFeature::hgvs_genomic over the whole chromosome slice.
 /// Returns allele -> HGVSg.
-pub fn hgvs_genomic(vf: &Vf, chrom: &[u8], ref_name: &str) -> HashMap<String, String> {
+pub fn hgvs_genomic(vf: &Vf, chrom: &[u8], ref_name: &str, shift_hgvs: bool) -> HashMap<String, String> {
     let mut out = HashMap::new();
     let ref_length = chrom.len() as i64;
     if vf.start < 1 || vf.end < 1 || vf.start > ref_length || vf.end > ref_length {
@@ -191,7 +191,7 @@ pub fn hgvs_genomic(vf: &Vf, chrom: &[u8], ref_name: &str) -> HashMap<String, St
         }
         let var_class = var_allele_class(&format!("{ref_allele}/{allele}"));
         let mut check = untrimmed;
-        if var_class == "deletion" || var_class == "insertion" {
+        if shift_hgvs && (var_class == "deletion" || var_class == "insertion") {
             let mut to_check = if var_class == "deletion" { ref_allele.clone() } else { allele.clone() };
             if flip {
                 to_check = revcomp(&to_check);
