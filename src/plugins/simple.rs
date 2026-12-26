@@ -2,7 +2,8 @@
 //! SpliceRegion and the filter plugins (NonSynonymousFilter, CCDSFilter,
 //! RankFilter).
 
-use super::{filter, params_to_hash, Out, Pctx, Plugin};
+use super::{filter, params_to_hash, Needs, Out, Pctx, Plugin};
+use std::sync::Mutex;
 use crate::config::Config;
 use crate::of::{Hash, V};
 
@@ -18,6 +19,15 @@ pub fn registry() -> Vec<(&'static str, super::Ctor)> {
         ("NonSynonymousFilter", |_, _| Ok(Box::new(NonSynonymousFilter))),
         ("CCDSFilter", |_, _| Ok(Box::new(CcdsFilter))),
         ("RankFilter", rank_filter),
+        ("HGVSIntronOffset", |_, _| Ok(Box::new(HgvsIntronOffset))),
+        ("HGVSReferenceBase", |_, _| Ok(Box::new(HgvsReferenceBase))),
+        ("SingleLetterAA", |_, _| Ok(Box::new(SingleLetterAa))),
+        ("CSN", csn),
+        ("context", |_, p| {
+            let w = p.first().map(|x| crate::perl::num(x)).filter(|&w| w != 0.0).unwrap_or(1.0) as i64;
+            Ok(Box::new(Context { window: w }))
+        }),
+        ("ancestral", ancestral),
     ]
 }
 
@@ -243,5 +253,174 @@ impl Plugin for RankFilter {
     }
     fn run(&self, p: &Pctx, _: &Hash) -> Out {
         filter(p.a.r.consequences.iter().any(|c| c.rank() <= self.rank))
+    }
+}
+
+struct HgvsIntronOffset;
+impl Plugin for HgvsIntronOffset {
+    fn name(&self) -> &str {
+        "HGVSIntronOffset"
+    }
+    fn needs(&self) -> Needs {
+        Needs { hgvs: true, ..Default::default() }
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        vec![
+            ("HGVS_IntronStartOffset".into(), "HGVS intron start offset".into()),
+            ("HGVS_IntronEndOffset".into(), "HGVS intron end offset".into()),
+        ]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        if p.hgvs_transcript().is_none() {
+            return Out::none();
+        }
+        match p.a.r.hgvs_t_extra {
+            Some((s, e, _)) => Out::Fields(vec![
+                ("HGVS_IntronStartOffset".into(), V::S(s.to_string())),
+                ("HGVS_IntronEndOffset".into(), V::S(e.to_string())),
+            ]),
+            None => Out::none(),
+        }
+    }
+}
+
+struct HgvsReferenceBase;
+impl Plugin for HgvsReferenceBase {
+    fn name(&self) -> &str {
+        "HGVSReferenceBase"
+    }
+    fn needs(&self) -> Needs {
+        Needs { hgvs: true, ..Default::default() }
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        vec![("HGVS_ref".into(), "Reference base as may be reported in HGVS transcript level notation".into())]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let vc = crate::vcf::var_class_display(&p.vf.class_so_term()).to_string();
+        if !vc.contains("del") && !vc.contains("ins") {
+            return Out::none();
+        }
+        match p.a.r.hgvs_t_extra.as_ref().and_then(|e| e.2.as_deref()) {
+            Some(r) if crate::perl::truthy(Some(r)) => Out::one("HGVS_ref", r),
+            _ => Out::none(),
+        }
+    }
+}
+
+struct SingleLetterAa;
+impl Plugin for SingleLetterAa {
+    fn name(&self) -> &str {
+        "SingleLetterAA"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        vec![("HGVSp".into(), "Altered to provide HGVSp with single amino acid letter codes ".into())]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        match p.hgvs_protein_call(true) {
+            Some(h) => Out::one("HGVSp", h.replace("Ter", "*").replace('X', "*")),
+            None => Out::none(),
+        }
+    }
+}
+
+struct Csn {
+    remove_id: bool,
+    no_escape: bool,
+}
+fn csn(cfg: &Config, p: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    if cfg.s("fasta").is_none() && cfg.on("offline") && !cfg.on("quiet") {
+        return Err("ERROR: Cannot generate CSN without either a FASTA file (--fasta) or a database connection (--cache or --database)\n".into());
+    }
+    Ok(Box::new(Csn { remove_id: p.first().is_some_and(|x| crate::perl::truthy(Some(x))), no_escape: cfg.on("no_escape") }))
+}
+impl Plugin for Csn {
+    fn name(&self) -> &str {
+        "CSN"
+    }
+    fn needs(&self) -> Needs {
+        Needs { hgvs: true, ..Default::default() }
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        vec![("CSN".into(), "Clinical Sequencing Nomenclature".into())]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let Some(c) = p.hgvs_transcript().filter(|c| !c.is_empty()) else { return Out::none() };
+        let strip = |s: &str| match s.rfind(':') {
+            Some(i) if i > 0 => s[i + 1..].to_string(),
+            _ => s.to_string(),
+        };
+        let c = if self.remove_id { strip(c) } else { c.to_string() };
+        let mut hp = strip(&p.hgvs_protein_call(false).unwrap_or_default()).replace("Ter", "X");
+        if hp.contains("p.=") {
+            hp = "p.=".into();
+        }
+        if !self.no_escape {
+            hp = hp.replace('=', "%3D");
+        }
+        Out::one("CSN", if hp.is_empty() { c } else { format!("{c}_{hp}") })
+    }
+}
+
+struct Context {
+    window: i64,
+}
+impl Plugin for Context {
+    fn name(&self) -> &str {
+        "context"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        vec![("context".into(), "1 base context around the variant".into())]
+    }
+    fn feature_types(&self) -> Vec<&'static str> {
+        vec!["Feature", "Intergenic"]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let (s, e) = (p.vf.start, p.vf.end);
+        match p.ref_seq(s - self.window, e + self.window) {
+            Some(seq) => Out::one("context", seq),
+            None => Out::none(),
+        }
+    }
+}
+
+struct Ancestral {
+    fa: Mutex<crate::fasta::Genome>,
+    cache: Mutex<Option<(String, std::sync::Arc<Vec<u8>>)>>,
+}
+fn ancestral(_: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let mut path = "human_ancestor.fa.rz".to_string();
+    for p in &params {
+        let parts: Vec<&str> = p.split(':').collect();
+        if parts.len() == 2 && parts[0] == "human_ancestor_fa" {
+            path = parts[1].to_string();
+        }
+    }
+    let g = crate::fasta::Genome::open(std::path::Path::new(&path))?;
+    Ok(Box::new(Ancestral { fa: Mutex::new(g), cache: Mutex::new(None) }))
+}
+impl Plugin for Ancestral {
+    fn name(&self) -> &str {
+        "ancestral"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        vec![("ancestral".into(), "ancestral allele".into())]
+    }
+    fn feature_types(&self) -> Vec<&'static str> {
+        vec!["Feature", "Intergenic"]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let as_ = &p.vf.allele_string;
+        if as_.contains('-') || as_.len() != 3 {
+            return Out::none();
+        }
+        let chr = &p.vf.chr;
+        let mut c = self.cache.lock().unwrap();
+        if c.as_ref().map(|x| &x.0) != Some(chr) {
+            let seq = self.fa.lock().unwrap().chrom(chr);
+            *c = seq.map(|s| (chr.clone(), s));
+        }
+        // samtools faidx prints nothing for an unknown sequence
+        let seq = c.as_ref().map(|(_, s)| crate::fasta::subseq(s, p.vf.start, p.vf.end)).unwrap_or_default();
+        Out::one("ancestral", seq.to_uppercase())
     }
 }

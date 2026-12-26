@@ -101,3 +101,7 @@ pl_cadd            | mixed21.vcf | --no_stats --plugin CADD,plugins/cadd.tsv.gz
 pl_cadd_vcf        | mixed21.vcf | --no_stats --vcf --plugin CADD,snv=plugins/cadd.tsv.gz
 pl_cadd_sv         | sv21.vcf | --no_stats --plugin CADD,plugins/cadd_sv.tsv.gz
 pl_cadd_sv_snv     | sv21.vcf | --no_stats --plugin CADD,snv=plugins/cadd.tsv.gz,sv=plugins/cadd_sv.tsv.gz
+pl_hgvs            | mixed21.vcf | --no_stats --plugin CSN --plugin HGVSIntronOffset --plugin HGVSReferenceBase --plugin SingleLetterAA
+pl_hgvs_on         | mixed21.vcf | --no_stats --hgvs --plugin CSN,1 --plugin HGVSIntronOffset --plugin SingleLetterAA
+pl_hgvs_vcf        | mixed21.vcf | --no_stats --vcf --hgvs --plugin CSN --plugin HGVSReferenceBase
+pl_context         | mixed21.vcf | --no_stats --plugin context --plugin context,3 --plugin ancestral,human_ancestor_fa:plugins/ancestor.fa

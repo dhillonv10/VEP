@@ -81,4 +81,19 @@ with open(p, "w") as fh:
         fh.write("21\t%d\t%d\t%s\t%.4f\t%.3f\n" % (s, e, t, rnd.uniform(-1, 3), rnd.uniform(0, 40)))
 bgzip_tabix(p, "-s", "1", "-b", "2", "-e", "3")
 
+# ------------------------------------------------------------- ancestral
+# an ancestor FASTA: chr21 with soft-masked and unknown ('.', N) bases
+anc = list(chr21)
+for i in range(0, len(anc), 7):
+    anc[i] = anc[i].lower()
+for i in range(0, len(anc), 11):
+    anc[i] = "." if rnd.random() < 0.5 else "N"
+anc = "".join(anc)
+p = os.path.join(out, "ancestor.fa")
+with open(p, "w") as fh:
+    fh.write(">21\n")
+    for i in range(0, len(anc), 60):
+        fh.write(anc[i:i + 60] + "\n")
+subprocess.call(["samtools", "faidx", p])
+
 print("plugin test data in", out)

@@ -19,10 +19,25 @@ pub struct Pctx<'a> {
     pub a: &'a Ann,
     /// The overlapped transcript, with its chromosome context.
     pub tr: Option<(&'a ChromCtx<'a>, usize)>,
+    /// The chromosome (reference sequence, transcripts), when loaded.
+    pub ctx: Option<&'a ChromCtx<'a>>,
     pub oc: &'a OutCfg,
+    /// hgvs_protein calls made on the allele so far
+    pub hgvsp_calls: std::cell::Cell<usize>,
 }
 
 impl<'a> Pctx<'a> {
+    pub fn new(vf: &'a Vf, a: &'a Ann, ctx: Option<&'a ChromCtx<'a>>, oc: &'a OutCfg) -> Pctx<'a> {
+        Pctx { vf, a, tr: ctx.and_then(|c| c.at(a)), ctx, oc, hgvsp_calls: std::cell::Cell::new(usize::from(oc.hgvsp)) }
+    }
+    /// TVA::hgvs_protein(undef, undef, !one_letter), unescaped. Every call
+    /// counts: VEP recomputes, from a changed allele state.
+    pub fn hgvs_protein_call(&self, one_letter: bool) -> Option<String> {
+        let (c, ti) = self.tr?;
+        let n = self.hgvsp_calls.get();
+        self.hgvsp_calls.set(n + 1);
+        crate::of::plugin_hgvs_protein(self.vf, self.a, c, ti, self.oc, n, one_letter)
+    }
     pub fn transcript(&self) -> Option<&'a Transcript> {
         self.tr.map(|(c, i)| &c.index.transcripts[i])
     }
@@ -33,6 +48,14 @@ impl<'a> Pctx<'a> {
     /// pep_allele_string
     pub fn pep_allele_string(&self) -> Option<&str> {
         self.a.r.amino_acids.as_deref()
+    }
+    /// TVA::hgvs_transcript (computed whether or not --hgvsc is on)
+    pub fn hgvs_transcript(&self) -> Option<&str> {
+        self.a.r.hgvsc.as_deref()
+    }
+    /// The VF's reference sequence on the forward strand, 1-based inclusive.
+    pub fn ref_seq(&self, s: i64, e: i64) -> Option<String> {
+        self.ctx.filter(|c| !c.seq.is_empty()).map(|c| crate::fasta::subseq(c.seq, s, e))
     }
     pub fn terms(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.a.r.consequences.iter().map(|c| c.term())
@@ -56,8 +79,18 @@ impl Out {
     }
 }
 
+/// Per-allele values a plugin reads that VEP computes lazily.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Needs {
+    /// hgvs_transcript (and its offsets and reference sequence)
+    pub hgvs: bool,
+}
+
 pub trait Plugin: Send + Sync {
     fn name(&self) -> &str;
+    fn needs(&self) -> Needs {
+        Needs::default()
+    }
     /// get_header_info, as (key, description)
     fn header(&self) -> Vec<(String, String)> {
         vec![]
@@ -162,6 +195,15 @@ impl PluginSet {
             out.extend(h);
         }
         out
+    }
+
+    pub fn needs(&self) -> Needs {
+        let mut n = Needs::default();
+        for p in &self.plugins {
+            let x = p.needs();
+            n.hgvs |= x.hgvs;
+        }
+        n
     }
 
     pub fn wants_regulatory(&self) -> bool {

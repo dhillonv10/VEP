@@ -174,6 +174,18 @@ fn parse_pos(s: &str) -> (i64, i64) {
 }
 
 pub fn hgvs_transcript(t: &HgvsCtx, shift: Option<&Shift>, var_class: &str, shift_hgvs: bool) -> Option<String> {
+    hgvs_transcript_full(t, shift, var_class, shift_hgvs, &mut None)
+}
+
+/// hgvs_transcript, also giving the intron start/end offsets and the HGVS
+/// reference sequence (hgvs_transcript_reference) when they get set.
+pub fn hgvs_transcript_full(
+    t: &HgvsCtx,
+    shift: Option<&Shift>,
+    var_class: &str,
+    shift_hgvs: bool,
+    extra: &mut Option<(i64, i64, Option<String>)>,
+) -> Option<String> {
     let tr = t.tr;
     if t.alt_vfs.bytes().any(|b| !b"ACGTacgt-".contains(&b)) {
         return None;
@@ -217,6 +229,8 @@ pub fn hgvs_transcript(t: &HgvsCtx, shift: Option<&Shift>, var_class: &str, shif
     let (sc, so) = parse_pos(&start);
     let (ec, eo) = if same_pos { (sc, so) } else { parse_pos(&end) };
     let (start, end) = if (sc > ec || (sc == ec && so > eo)) && !end.contains('*') { (end, start) } else { (start, end) };
+    let t_ref = if n.typ == "dup" { n.alt.clone() } else { n.ref_.clone() };
+    *extra = Some((so, eo, Some(t_ref)));
     let numbering = if tr.coding.is_some() { "c" } else { "n" };
     let mut h = format!("{}:{}.", tr.versioned_id(), numbering);
     let coords = if start == end { start.clone() } else { format!("{start}_{end}") };

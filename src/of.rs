@@ -565,6 +565,36 @@ fn annotate_sv_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
     out
 }
 
+/// The n-th TVA::hgvs_protein call on an annotated allele (for plugins).
+pub fn plugin_hgvs_protein(vf: &Vf, a: &Ann, ctx: &ChromCtx, ti: usize, oc: &OutCfg, n: usize, one_letter: bool) -> Option<String> {
+    if a.is_reference || vf.is_sv() {
+        return None;
+    }
+    let tr = &ctx.index.transcripts[ti];
+    let sq = ctx.tr_seqs(ti);
+    let (vs, ve) = (vf.start, vf.end);
+    let fwd = |s: &str| if vf.strand < 0 && s != "-" { crate::seq::revcomp(s) } else { s.to_string() };
+    let ref_seq = raw_alleles(vf)[0].0.clone();
+    let so_class = vf.class_so_term();
+    let var_class = crate::vcf::var_class_display(&so_class);
+    let opts = Options {
+        prediction: oc.hgvsp_use_prediction && !one_letter,
+        remove_hgvsp_version: oc.remove_hgvsp_version,
+        shift_3prime: oc.shift_3prime,
+        shift_hgvs: oc.shift_hgvs,
+        up: oc.up,
+        down: oc.down,
+        vf_strand: vf.strand,
+        ..Options::default()
+    };
+    let shift = if oc.shift_hgvs || oc.shift_3prime {
+        a.shift.clone().or_else(|| genomic_shift(ctx.seq, vs, ve, &fwd(&ref_seq), &fwd(&a.allele), var_class, tr.strand))
+    } else {
+        None
+    };
+    crate::effects::hgvs_protein_call(tr, &sq, ctx.seq, vs, ve, &fwd(&ref_seq), &fwd(&a.allele), var_class, shift.as_ref(), &opts, n, one_letter)
+}
+
 /// Annotate one variation feature against the transcripts of its chromosome.
 pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
     if vf.is_sv() {
@@ -580,7 +610,7 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
     let fwd = |s: &str| if vf.strand < 0 && s != "-" { crate::seq::revcomp(s) } else { s.to_string() };
     let fref = fwd(&ref_seq);
     let opts = Options {
-        hgvsc: oc.hgvsc,
+        hgvsc: oc.hgvsc || oc.plugins.needs().hgvs,
         hgvsp: oc.hgvsp,
         numbers: oc.numbers,
         no_escape: oc.no_escape,
@@ -599,7 +629,7 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
         vf_strand: vf.strand,
     };
     let mut opts = opts;
-    let want_shift = ((oc.hgvsc || oc.hgvsp) && oc.shift_hgvs) || oc.shift_3prime;
+    let want_shift = ((oc.hgvsc || oc.hgvsp || oc.plugins.needs().hgvs) && oc.shift_hgvs) || oc.shift_3prime;
     let mut out = VfAnn::default();
     if let Some(ctx) = ctx {
         let (up, down) = (oc.up, oc.down);
@@ -1211,13 +1241,13 @@ pub fn vfoa_hash(
         h.insert("Protein_position".into(), V::S(c));
     }
     add_sift_polyphen(&mut h, a, oc, tr);
-    if let Some(x) = &a.r.hgvsc {
+    if let Some(x) = a.r.hgvsc.as_ref().filter(|_| oc.hgvsc) {
         h.insert("HGVSc".into(), V::S(x.clone()));
     }
-    if let Some(x) = &a.r.hgvsp {
+    if let Some(x) = a.r.hgvsp.as_ref().filter(|_| oc.hgvsp) {
         h.insert("HGVSp".into(), V::S(x.clone()));
     }
-    if let Some(o) = a.r.hgvs_offset {
+    if let Some(o) = a.r.hgvs_offset.filter(|_| oc.hgvsc || oc.hgvsp) {
         h.insert("HGVS_OFFSET".into(), V::S(o.to_string()));
     }
     h
@@ -1817,7 +1847,7 @@ pub fn vf_output_hashes(
         let h = if oc.plugins.plugins.is_empty() {
             h
         } else {
-            let p = crate::plugins::Pctx { vf, a, tr: ctx.and_then(|c| c.at(a)), oc };
+            let p = crate::plugins::Pctx::new(vf, a, ctx, oc);
             let feature = if a.tr.is_some() { "Transcript" } else { "Intergenic" };
             match oc.plugins.run(&p, h, feature, warn) {
                 Some(h) => h,

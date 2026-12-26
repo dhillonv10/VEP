@@ -355,6 +355,8 @@ pub struct TvaOut {
     pub hgvsc: Option<String>,
     pub hgvsp: Option<String>,
     pub hgvs_offset: Option<i64>,
+    /// hgvs_intron_start_offset, hgvs_intron_end_offset, hgvs_transcript_reference
+    pub hgvs_t_extra: Option<(i64, i64, Option<String>)>,
     pub distance: Option<i64>,
     pub within_cds: bool,
     /// Unshifted translation start (for run statistics).
@@ -461,6 +463,11 @@ struct Tva<'a> {
     c_ins_del_start: Cell<Option<bool>>,
     /// --hgvsp_use_prediction
     pub prediction: bool,
+    /// hgvs_protein(undef, undef, 0): one-letter codes, no parentheses
+    one_letter: Cell<bool>,
+    /// The alleles a repeated hgvs_protein call sees (alt, ref on the VF
+    /// strand): the first call's shift_feature_seqs left them rotated.
+    hgvs_state: Option<(String, String)>,
     /// --remove_hgvsp_version
     pub remove_hgvsp_version: bool,
     pub vf_strand: i64,
@@ -627,6 +634,8 @@ impl<'a> Tva<'a> {
             c_ins_del_stop: Cell::new(None),
             c_ins_del_start: Cell::new(None),
             prediction: false,
+            one_letter: Cell::new(false),
+            hgvs_state: None,
             remove_hgvsp_version: false,
             vf_strand: 1,
             up_dist,
@@ -1625,7 +1634,9 @@ pub fn annotate(
         let offset = shift.map(|s| s.length).unwrap_or(0);
         let th = t0.as_ref().unwrap_or(&t);
         if opts.hgvsc && !opts.is_reference {
-            out.hgvsc = crate::hgvs::hgvs_transcript(&th.hgvs_ctx(), shift, var_class, opts.shift_hgvs);
+            let mut extra = None;
+            out.hgvsc = crate::hgvs::hgvs_transcript_full(&th.hgvs_ctx(), shift, var_class, opts.shift_hgvs, &mut extra);
+            out.hgvs_t_extra = extra;
             if offset != 0 && out.hgvsc.is_some() {
                 out.hgvs_offset = Some(offset * tr.strand);
             }
@@ -1650,6 +1661,52 @@ pub fn annotate(
         }
     }
     out
+}
+
+/// The n-th (from 0) TVA::hgvs_protein call on an allele, as plugins make
+/// them. hgvs_protein keeps no result: each call recomputes, and from the
+/// second on the alleles carry the first call's rotation
+/// (shift_feature_seqs runs once) and the reference allele the previous
+/// call's shifted sequence, so the variant is shifted again from its
+/// original position as that different allele string.
+#[allow(clippy::too_many_arguments)]
+pub fn hgvs_protein_call(
+    tr: &Transcript,
+    sq: &TrSeqs,
+    chrom: &[u8],
+    vs: i64,
+    ve: i64,
+    ref_fwd: &str,
+    alt_fwd: &str,
+    var_class: &str,
+    first_shift: Option<&Shift>,
+    opts: &Options,
+    n: usize,
+    one_letter: bool,
+) -> Option<String> {
+    let mut t = Tva::new_with(tr, sq, vs, ve, ref_fwd, alt_fwd, opts);
+    t.prediction = opts.prediction;
+    t.remove_hgvsp_version = opts.remove_hgvsp_version;
+    t.vf_strand = opts.vf_strand;
+    t.one_letter.set(one_letter);
+    let shift1 = first_shift.filter(|s| s.length != 0);
+    let repeat = n > 0 && !opts.shift_3prime && opts.vf_strand == 1 && (var_class == "deletion" || var_class == "insertion");
+    let Some(sh1) = shift1.filter(|_| repeat) else {
+        return t.hgvs_protein_at(first_shift, var_class, None, first_shift);
+    };
+    let len = alt_fwd.len() as i64;
+    let rot = (if tr.strand == -1 { len - sh1.length } else { sh1.length }).max(0);
+    let alt_state = if alt_fwd == "-" { alt_fwd.to_string() } else { rotate_left(alt_fwd, rot) };
+    let shifted_ref = |sh: &Shift| if var_class == "deletion" { sh.shifted_allele.clone() } else { ref_fwd.to_string() };
+    let mut cur = sh1.clone();
+    for _ in 0..n {
+        let r = shifted_ref(&cur);
+        if let Some(sh) = genomic_shift(chrom, vs, ve, &r, &alt_state, var_class, tr.strand).filter(|s| s.length != 0) {
+            cur = sh;
+        }
+    }
+    t.hgvs_state = Some((alt_state, shifted_ref(&cur)));
+    t.hgvs_protein_at(Some(&cur), var_class, None, Some(&cur))
 }
 
 /// VEP's rejoin of --minimal split variants renders every piece once before
@@ -1778,7 +1835,10 @@ impl<'a> Tva<'a> {
             }
         } else if l != 0 {
             let (_, _, c) = self.coords_at(l * tr.strand);
-            (c, c, rotated(l), shifted_ref(shift.unwrap()))
+            match &self.hgvs_state {
+                Some((a, r)) => (c, c, a.clone(), r.clone()),
+                None => (c, c, rotated(l), shifted_ref(shift.unwrap())),
+            }
         } else {
             (self.c, self.c, self.alt_vfs.clone(), self.ref_vfs.clone())
         };
@@ -1873,10 +1933,11 @@ impl<'a> Tva<'a> {
         } else if n.typ == "del" {
             n = self.check_peptides_post_var(n);
         }
-        if n.ref_ != "-" {
+        let three = !self.one_letter.get();
+        if three && n.ref_ != "-" {
             n.ref_ = seq3(&n.ref_);
         }
-        if n.alt != "-" {
+        if three && n.alt != "-" {
             n.alt = seq3(&n.alt);
         }
         if n.alt == "-" {
@@ -1992,14 +2053,17 @@ impl<'a> Tva<'a> {
     }
 
     fn format_protein(&self, ref_name: &str, mut n: Notation, alt_cds: Option<&str>) -> String {
+        let three = !self.one_letter.get();
+        let prediction = self.prediction && three;
         let mut h = format!("{ref_name}:p.");
-        if self.prediction {
+        if prediction {
             h.push('(');
         }
-        let first3 = |s: &str| s.chars().take(3).collect::<String>();
+        let k = if three { 3 } else { 1 };
+        let first3 = |s: &str| s.chars().take(k).collect::<String>();
         let last3 = |s: &str| {
             let c: Vec<char> = s.chars().collect();
-            c[c.len().saturating_sub(3)..].iter().collect::<String>()
+            c[c.len().saturating_sub(k)..].iter().collect::<String>()
         };
         if n.ref_ == n.alt && n.typ != "fs" && n.typ != "ins" {
             h.push_str(&format!("{}{}=", n.ref_, n.start));
@@ -2007,14 +2071,15 @@ impl<'a> Tva<'a> {
             n.alt = first3(&n.alt);
             let extra = self.stop_loss_extra_aa(n.start - 1, false, alt_cds).map(|x| x.to_string()).unwrap_or("?".into());
             n.alt.push_str(&format!("extTer{extra}"));
-            if n.ref_.len() > 3 && n.typ == "del" {
+            if three && n.ref_.len() > 3 && n.typ == "del" {
                 h.push_str(&format!("{}{}_{}{}{}", first3(&n.ref_), n.start, last3(&n.ref_), n.end, n.alt));
             } else {
                 h.push_str(&format!("{}{}{}", n.ref_, n.start, n.alt));
             }
         } else if n.typ == "dup" {
             if n.start < n.end {
-                h.push_str(&format!("{}{}_{}{}dup", first3(&n.alt), n.start, last3(&n.alt), n.end));
+                let d = if three { &n.alt } else { &n.ref_ };
+                h.push_str(&format!("{}{}_{}{}dup", first3(d), n.start, last3(d), n.end));
             } else {
                 h.push_str(&format!("{}{}dup", n.alt, n.start));
             }
@@ -2061,7 +2126,7 @@ impl<'a> Tva<'a> {
         } else {
             h.push_str(&format!("{}{}{}", n.ref_, n.start, n.alt));
         }
-        if self.prediction {
+        if prediction {
             h.push(')');
         }
         h
