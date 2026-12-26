@@ -553,7 +553,7 @@ impl<'a> Tva<'a> {
 
     fn codon_for(&self, c: &Coords, vfs: &str, is_ref: bool) -> Option<String> {
         let (ts, te) = (c.tl_s?, c.tl_e?);
-        if ts == 0 || te == 0 || !is_all_nucleotides(vfs) {
+        if ts == 0 || te == 0 || !is_all_nucleotides(vfs) || vfs.contains('.') {
             return None;
         }
         let codon_start = ts * 3 - 2;

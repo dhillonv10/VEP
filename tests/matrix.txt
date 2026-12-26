@@ -424,7 +424,68 @@ pl_cons_max           | plugins/lof_input.vcf | --no_stats --plugin Conservation
 pl_cons_chr           | mixed21.vcf | --no_stats --plugin Conservation,plugins/cons_chr21.bw,MAX
 pl_cons_score         | mixed21.vcf | --no_stats --vcf --plugin Conservation,custom/score.bw
 pl_cons_none          | mixed21.vcf | --no_stats --plugin Conservation
-pl_cons_ftp           | mixed21.vcf | --no_stats --plugin Conservation,mammals
+pl_cons_ftp           | tiny.vcf    | --no_stats --plugin Conservation,mammals
 pl_cons_url           | mixed21.vcf | --no_stats --plugin Conservation,http://ftp.ensembl.org/pub/none.bw
 pl_cons_db            | mixed21.vcf | --no_stats --plugin Conservation,database,GERP_CONSERVATION_SCORE,mammals
 h_cons                | mixed21.vcf | --no_stats --plugin Conservation,plugins/loftee/gerp.bw | h21
+# G2P: panels in G2P, legacy DDG2P and PanelApp formats; reports in RUNDIR
+pl_g2p                | plugins/g2p/g2p_input.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p.csv,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_symbol         | plugins/g2p/g2p_input.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p.csv,filter_by_gene_symbol=1,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_legacy         | plugins/g2p/g2p_input.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p_legacy.csv,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_panelapp       | plugins/g2p/g2p_input.vcf | --no_stats --plugin G2P,file=plugins/g2p/panelapp.tsv,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_conf           | plugins/g2p/g2p_input.vcf | --no_stats --plugin "G2P,file=plugins/g2p/g2p.csv,confidence_levels=definitive&limited&both RD and IF,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html" | h21
+pl_g2p_allconf        | plugins/g2p/g2p_input.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p.csv,all_confidence_levels=1,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_af             | plugins/g2p/g2p_input.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p.csv,af_monoallelic=0.01,af_biallelic=0.05,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_types          | plugins/g2p/g2p_input.vcf | --no_stats --plugin "G2P,file=plugins/g2p/g2p.csv,types=missense_variant&stop_gained;synonymous_variant,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html" | h21
+pl_g2p_include        | plugins/g2p/g2p_input.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p.csv,variant_include_list=plugins/g2p/include.vcf.gz,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_flag           | plugins/g2p/g2p_input.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p.csv,flag_consequence_match=strict,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_filter         | plugins/g2p/g2p_input.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p.csv,filter_consequence_match=broad,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_vcf            | plugins/g2p/g2p_input.vcf | --no_stats --vcf --plugin G2P,file=plugins/g2p/g2p.csv,flag_consequence_match=broad,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_json           | plugins/g2p/g2p_input.vcf | --no_stats --json --plugin G2P,file=plugins/g2p/g2p.csv,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_tab            | plugins/g2p/g2p_input.vcf | --no_stats --tab --plugin G2P,file=plugins/g2p/g2p_legacy.csv,filter_by_gene_symbol=1,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_mane           | plugins/g2p/g2p_input.vcf | --no_stats --assembly GRCh38 --plugin G2P,file=plugins/g2p/g2p.csv,only_mane=1,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_ind            | plugins/g2p/g2p_input.vcf | --no_stats --individual S2 --plugin G2P,file=plugins/g2p/g2p.csv,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_gff            | plugins/g2p/g2p_small.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p.csv,filter_by_gene_symbol=1,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html
+pl_g2p_nofile         | plugins/g2p/g2p_small.vcf | --no_stats --plugin G2P,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_badaf          | plugins/g2p/g2p_small.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p.csv,af_monoallelic=2,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_badconf        | plugins/g2p/g2p_small.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p.csv,confidence_levels=great,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_both           | plugins/g2p/g2p_small.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p.csv,flag_consequence_match=strict,filter_consequence_match=strict,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_badmatch       | plugins/g2p/g2p_small.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p.csv,flag_consequence_match=loose,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_unknown        | plugins/g2p/g2p_small.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p_unknown.csv,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_gz             | plugins/g2p/g2p_small.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p_unknown.csv.gz,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_nosym          | plugins/g2p/g2p_small.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p_nosym.csv,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_notempty       | plugins/g2p/g2p_small.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p.csv,log_dir=plugins/g2p | h21
+pl_g2p_badsym         | plugins/g2p/g2p_small.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p.csv,filter_by_gene_symbol=2,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_badmane        | plugins/g2p/g2p_small.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p.csv,only_mane=1,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_mane0          | plugins/g2p/g2p_small.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p.csv,only_mane=0,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_noinc          | plugins/g2p/g2p_small.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p.csv,variant_include_list=plugins/g2p/missing.vcf.gz,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_vcffreq        | plugins/g2p/g2p_small.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p.csv,only_vcf_freq=1,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_afvcf          | plugins/g2p/g2p_small.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p.csv,af_from_vcf=1,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+pl_g2p_small          | plugins/g2p/g2p_small.vcf | --no_stats --plugin G2P,file=plugins/g2p/g2p.csv,log_dir=RUNDIR/log,txt_report=RUNDIR/report.txt,html_report=RUNDIR/report.html | h21
+h_json_existing       | mixed21.vcf | --no_stats --json --check_existing | h21
+# Paralogues: alignments from a Compara-layout annotation file, variants from the cache, a VCF or a matches file
+pl_para               | plugins/paralogues/input.vcf | --no_stats --plugin Paralogues,paralogues=plugins/paralogues/paralogues.tsv.gz | h21
+pl_para_ignore        | plugins/paralogues/input.vcf | --no_stats --plugin Paralogues,paralogues=plugins/paralogues/paralogues.tsv.gz,clnsig=ignore,fields=all | h21
+pl_para_exact         | plugins/paralogues/input.vcf | --no_stats --plugin Paralogues,paralogues=plugins/paralogues/paralogues.tsv.gz,clnsig=pathogenic,clnsig_match=exact,min_perc_pos=0 | h21
+pl_para_regex         | plugins/paralogues/input.vcf | --no_stats --plugin "Paralogues,paralogues=plugins/paralogues/paralogues.tsv.gz,clnsig=^(likely_)?benign,clnsig_match=regex,min_perc_cov=30,min_perc_pos=20" | h21
+pl_para_noreg         | plugins/paralogues/input.vcf | --no_stats --plugin Paralogues,paralogues=plugins/paralogues/paralogues.tsv.gz,regions=0,clnsig=uncertain | h21
+pl_para_vcf           | plugins/paralogues/input.vcf | --no_stats --plugin Paralogues,paralogues=plugins/paralogues/paralogues.tsv.gz,vcf=plugins/paralogues/clinvar21.vcf.gz,clnsig_col=CLNSIG,fields=identifier:alleles:CLNSIG:CLNDN:start:perc_cov:quality:filter | h21
+pl_para_vcfall        | plugins/paralogues/input.vcf | --no_stats --plugin Paralogues,paralogues=plugins/paralogues/paralogues.tsv.gz,vcf=plugins/paralogues/clinvar21.vcf.gz,clnsig=ignore,fields=all | h21
+pl_para_vcfnocol      | plugins/paralogues/small.vcf | --no_stats --plugin Paralogues,paralogues=plugins/paralogues/paralogues.tsv.gz,vcf=plugins/paralogues/clinvar21.vcf.gz,clnsig=ignore,clnsig_col=CLNREVSTAT | h21
+pl_para_json          | plugins/paralogues/input.vcf | --no_stats --json --plugin Paralogues,paralogues=plugins/paralogues/paralogues.tsv.gz,clnsig=ignore,fields=identifier:start:end:perc_pos | h21
+pl_para_vcfout        | plugins/paralogues/input.vcf | --no_stats --vcf --plugin Paralogues,paralogues=plugins/paralogues/paralogues.tsv.gz,clnsig=ignore | h21
+pl_para_tab           | plugins/paralogues/input.vcf | --no_stats --tab --plugin Paralogues,paralogues=plugins/paralogues/paralogues.tsv.gz,vcf=plugins/paralogues/clinvar21.vcf.gz,clnsig_col=CLNSIG,clnsig=Pathogenic,clnsig_match=exact | h21
+pl_para_hgvs          | plugins/paralogues/input.vcf | --no_stats --hgvs --shift_hgvs 1 --plugin Paralogues,paralogues=plugins/paralogues/paralogues.tsv.gz,clnsig=ignore | h21
+pl_para_dir           | plugins/paralogues/small.vcf | --no_stats --assembly GRCh38 --plugin Paralogues,dir=plugins/paralogues,clnsig=ignore | h21
+pl_para_bad           | plugins/paralogues/small.vcf | --no_stats --plugin Paralogues,paralogues=plugins/paralogues/paralogues_bad.tsv.gz,clnsig=ignore | h21
+pl_para_someinv       | plugins/paralogues/small.vcf | --no_stats --plugin Paralogues,paralogues=plugins/paralogues/paralogues.tsv.gz,clnsig=ignore,fields=identifier:foo:strand | h21
+pl_para_allinv        | plugins/paralogues/small.vcf | --no_stats --plugin Paralogues,paralogues=plugins/paralogues/paralogues.tsv.gz,fields=foo:bar | h21
+pl_para_noann         | plugins/paralogues/small.vcf | --no_stats --assembly GRCh38 --plugin Paralogues | h21
+pl_para_noasm         | plugins/paralogues/small.vcf | --no_stats --plugin Paralogues | h21
+pl_para_baddir        | plugins/paralogues/small.vcf | --no_stats --plugin Paralogues,dir=plugins/paralogues/nodir | h21
+pl_para_badmatch      | plugins/paralogues/small.vcf | --no_stats --plugin Paralogues,paralogues=plugins/paralogues/paralogues.tsv.gz,clnsig_match=fuzzy | h21
+pl_para_vcfmiss       | plugins/paralogues/small.vcf | --no_stats --plugin Paralogues,paralogues=plugins/paralogues/paralogues.tsv.gz,vcf=plugins/paralogues/clinvar21.vcf.gz | h21
+pl_para_vcfbadcol     | plugins/paralogues/small.vcf | --no_stats --plugin Paralogues,paralogues=plugins/paralogues/paralogues.tsv.gz,vcf=plugins/paralogues/clinvar21.vcf.gz,clnsig_col=FOO | h21
+pl_para_vcfwarn       | plugins/paralogues/small.vcf | --no_stats --plugin Paralogues,paralogues=plugins/paralogues/paralogues.tsv.gz,vcf=plugins/paralogues/clinvar21.vcf.gz,clnsig=ignore | h21
+pl_para_nofile        | plugins/paralogues/small.vcf | --no_stats --plugin Paralogues,paralogues=plugins/paralogues/missing.tsv.gz | h21
+pl_para_gff           | plugins/paralogues/small.vcf | --no_stats --plugin Paralogues,paralogues=plugins/paralogues/paralogues.tsv.gz,vcf=plugins/paralogues/clinvar21.vcf.gz,clnsig_col=CLNSIG,clnsig=ignore

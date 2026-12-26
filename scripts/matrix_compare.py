@@ -88,14 +88,29 @@ def json_set_norm(o):
 
 def rundir_diffs(name):
     """Files a plugin wrote to RUNDIR: the same names and contents (bgzipped
-    files compared decompressed; indexes skipped)."""
+    files compared decompressed; indexes skipped). Subdirectories are
+    walked; a file named by a process id (G2P's log) is compared as PID, and
+    the run directory's own path inside a file as RUN/."""
     import gzip
     td, rd = os.path.join(T, name + ".d"), os.path.join(R, name + ".d")
     if not os.path.isdir(td):
         return None
-    tf = sorted(f for f in os.listdir(td) if not f.endswith((".tbi", ".csi")))
-    rf = sorted(f for f in os.listdir(rd) if not f.endswith((".tbi", ".csi"))) if os.path.isdir(rd) else []
-    bad = sorted(set(tf) ^ set(rf))
+    def listing(d):
+        out = {}
+        if not os.path.isdir(d):
+            return out
+        for base, dirs, files in os.walk(d):
+            rel = os.path.relpath(base, d)
+            if rel != ".":
+                out[rel + "/"] = None
+            for f in files:
+                if f.endswith((".tbi", ".csi")):
+                    continue
+                key = os.path.normpath(os.path.join(rel, re.sub(r"^\d+(\.txt)$", r"PID\1", f)))
+                out[key] = os.path.join(base, f)
+        return out
+    tl, rl = listing(td), listing(rd)
+    bad = sorted(set(tl) ^ set(rl))
     def sqlite_dump(p):
         # SQLite files: the same tables and rows (the bytes differ by library)
         import sqlite3
@@ -106,11 +121,15 @@ def rundir_diffs(name):
             out.extend(db.execute('SELECT * FROM "%s" ORDER BY rowid' % t))
         out.extend(db.execute("SELECT type, name, tbl_name FROM sqlite_master WHERE type='index' ORDER BY name"))
         return out
-    for f in set(tf) & set(rf):
-        rd_ = (lambda p: gzip.open(p).read()) if f.endswith(".gz") else (lambda p: open(p, "rb").read())
-        if open(os.path.join(td, f), "rb").read(16) == b"SQLite format 3\0":
-            rd_ = sqlite_dump
-        if rd_(os.path.join(td, f)) != rd_(os.path.join(rd, f)):
+    def content(p):
+        if open(p, "rb").read(16) == b"SQLite format 3\0":
+            return sqlite_dump(p)
+        b = gzip.open(p).read() if p.endswith(".gz") else open(p, "rb").read()
+        return re.sub(rb"\b(truth|rs)/matrix/", b"RUN/", b)
+    for f in set(tl) & set(rl):
+        if tl[f] is None:
+            continue
+        if content(tl[f]) != content(rl[f]):
             bad.append(f)
     return bad
 

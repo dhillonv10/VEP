@@ -16,6 +16,7 @@ pub mod hgvs;
 pub mod json;
 pub mod of;
 pub mod perl;
+pub mod perlhash;
 pub mod plugins;
 pub mod regfeat;
 pub mod runner;

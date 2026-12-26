@@ -219,6 +219,39 @@ impl Transcript {
         out
     }
 
+    /// TranscriptMapper::cdna2genomic: (start, end, is_gap) pieces in cDNA
+    /// order; a gap carries the cDNA coordinates it could not map.
+    pub fn cdna2genomic(&self, start: i64, end: i64) -> Vec<(i64, i64, bool)> {
+        let mut ex: Vec<&Exon> = self.exons.iter().filter(|e| e.cdna_start <= end && e.cdna_end >= start).collect();
+        ex.sort_by_key(|e| e.cdna_start);
+        let mut out = Vec::new();
+        let mut cur = start;
+        for e in ex {
+            if cur < e.cdna_start {
+                out.push((cur, e.cdna_start - 1, true));
+                cur = e.cdna_start;
+            }
+            let last = end.min(e.cdna_end);
+            if self.strand == 1 {
+                out.push((e.start + (cur - e.cdna_start), e.start + (last - e.cdna_start), false));
+            } else {
+                out.push((e.end - (last - e.cdna_start), e.end - (cur - e.cdna_start), false));
+            }
+            cur = last + 1;
+        }
+        if cur <= end {
+            out.push((cur, end, true));
+        }
+        out
+    }
+
+    /// TranscriptMapper::pep2genomic
+    pub fn pep2genomic(&self, start: i64, end: i64) -> Vec<(i64, i64, bool)> {
+        let cs = self.coding.as_ref().map(|c| c.cdna_coding_start).unwrap_or(0);
+        let shift = self.first_exon_phase.max(0) as i64;
+        self.cdna2genomic(3 * start - 2 + (cs - 1) - shift, 3 * end + (cs - 1) - shift)
+    }
+
     pub fn genomic2cds(&self, start: i64, end: i64) -> Vec<Seg> {
         let Some(c) = &self.coding else { return vec![Seg::Gap] };
         let (cs, ce) = (c.cdna_coding_start, c.cdna_coding_end);

@@ -21,12 +21,25 @@ https://www.ensembl.org/info/docs/tools/vep/script/vep_options.html):
   --force_overwrite          Overwrite existing output files
   --gff_vep_compat           Reproduce VEP's GFF-mode quirks exactly
   --help                     Show this message
+
+Plugin data tools:
+  vep-rs plugin_tool Paralogues prepare_matches_file RESULTS_VCF [OUTFILE]
 ";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-help" || a == "-h") {
         print!("{USAGE}");
+        return;
+    }
+    if args[0] == "plugin_tool" {
+        if let Err(e) = vep_rs::plugins::run_tool(&args[1..]) {
+            eprint!("{e}");
+            if !e.ends_with('\n') {
+                eprintln!();
+            }
+            std::process::exit(2);
+        }
         return;
     }
     if args.iter().any(|a| a == "--version") {

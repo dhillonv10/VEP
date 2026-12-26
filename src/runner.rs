@@ -580,36 +580,6 @@ impl Runner {
                     cfg.set("synonyms", &f.to_string_lossy());
                 }
             }
-            // check_sift_polyphen
-            for (tool, lc) in [("SIFT", "sift"), ("PolyPhen", "polyphen")] {
-                if cfg.on(lc) && cd.info.get(lc).map(|v| v.is_empty() || v == "0").unwrap_or(true) {
-                    if cfg.on("everything") || cfg.on("safe") {
-                        if !cfg.on("quiet") {
-                            eprintln!("{} - INFO: disabling {tool}", get_time());
-                        }
-                        cfg.set(lc, "0");
-                    } else {
-                        return Err(format!("ERROR: {tool} not available\n"));
-                    }
-                }
-            }
-            if cfg.on("af_gnomad") && !cfg.on("everything") && cfg.on("check_existing") && !cd.variation_cols.is_empty()
-                && !cd.variation_cols.iter().any(|c| c == "gnomADe")
-            {
-                return Err("ERROR: gnomAD data is not available in this cache\n".into());
-            }
-            if cfg.on("check_frequency") && !cd.variation_cols.is_empty() {
-                freq_filter = Some(crate::colocated::FreqFilter::new(&cfg, &cd.variation_cols)?);
-            }
-            if cfg.on("check_existing") && !cd.variation_cols.is_empty() {
-                variation = Some(crate::colocated::VariationCache::new(
-                    cd.dir.clone(),
-                    cd.variation_cols.clone(),
-                    cfg.s("failed").and_then(crate::config::perl_num).unwrap_or(0.0),
-                    cfg.on("exclude_null_alleles"),
-                    cfg.on("no_check_alleles"),
-                ));
-            }
             cache = Some(CacheState::new(cd, &cfg)?);
         }
         let compat = cfg.on("gff_vep_compat");
@@ -739,6 +709,40 @@ impl Runner {
         for p in &plugin_set.plugins {
             for (k, v) in p.config_set() {
                 cfg.set(k, &v);
+            }
+        }
+        // the cache's annotation sources come after the plugins, whose
+        // constructors may switch on check_existing, sift and the like
+        if let Some(cd) = cache.as_ref().map(|c| &c.dir) {
+            // check_sift_polyphen
+            for (tool, lc) in [("SIFT", "sift"), ("PolyPhen", "polyphen")] {
+                if cfg.on(lc) && cd.info.get(lc).map(|v| v.is_empty() || v == "0").unwrap_or(true) {
+                    if cfg.on("everything") || cfg.on("safe") {
+                        if !cfg.on("quiet") {
+                            eprintln!("{} - INFO: disabling {tool}", get_time());
+                        }
+                        cfg.set(lc, "0");
+                    } else {
+                        return Err(format!("ERROR: {tool} not available\n"));
+                    }
+                }
+            }
+            if cfg.on("af_gnomad") && !cfg.on("everything") && cfg.on("check_existing") && !cd.variation_cols.is_empty()
+                && !cd.variation_cols.iter().any(|c| c == "gnomADe")
+            {
+                return Err("ERROR: gnomAD data is not available in this cache\n".into());
+            }
+            if cfg.on("check_frequency") && !cd.variation_cols.is_empty() {
+                freq_filter = Some(crate::colocated::FreqFilter::new(&cfg, &cd.variation_cols)?);
+            }
+            if cfg.on("check_existing") && !cd.variation_cols.is_empty() {
+                variation = Some(crate::colocated::VariationCache::new(
+                    cd.dir.clone(),
+                    cd.variation_cols.clone(),
+                    cfg.s("failed").and_then(crate::config::perl_num).unwrap_or(0.0),
+                    cfg.on("exclude_null_alleles"),
+                    cfg.on("no_check_alleles"),
+                ));
             }
         }
         // ProteinSeqs and the like turn forking off
@@ -1349,6 +1353,10 @@ impl Runner {
         }
         out.flush().map_err(|e| e.to_string())?;
         drop(out);
+        // Runner::finish: each plugin's finish(), then the stats
+        for p in &self.oc.plugins.plugins {
+            p.finish()?;
+        }
         if stats_on {
             let end_time = get_time();
             let info = RunInfo {

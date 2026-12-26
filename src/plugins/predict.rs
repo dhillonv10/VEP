@@ -23,7 +23,7 @@ fn pep_allele_string(p: &Pctx) -> Option<String> {
 
 /// TranscriptVariationAllele::_protein_function_prediction(analysis):
 /// (prediction, score) from the transcript's cached matrix.
-fn prediction(p: &Pctx, analysis: &str) -> Option<(String, f64)> {
+pub(super) fn prediction(p: &Pctx, analysis: &str) -> Option<(String, f64)> {
     let pas = pep_allele_string(p)?;
     let b = pas.as_bytes();
     if !(b.len() == 3 && b[0].is_ascii_uppercase() && b[1] == b'/' && b[2].is_ascii_uppercase()) {

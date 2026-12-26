@@ -288,6 +288,140 @@ pub fn write_indexed(path: &Path, header: &[String], records: Vec<String>, conf:
 /// set): fields are blank-separated, a field keeps its leading blanks, and
 /// lines whose keys tie compare whole.
 pub fn gnu_sort(lines: &mut [String], keys: &[(usize, bool)]) {
+    let k: Vec<(usize, SortKey)> = keys.iter().map(|&(k, n)| (k, if n { SortKey::Numeric } else { SortKey::Text })).collect();
+    gnu_sort_keys(lines, &k);
+}
+
+/// How a `sort -k` key compares.
+#[derive(Clone, Copy, PartialEq)]
+pub enum SortKey {
+    Text,
+    /// -n
+    Numeric,
+    /// -V (gnulib filevercmp)
+    Version,
+}
+
+/// gnulib filenvercmp (coreutils 9)
+pub fn filevercmp(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    fn prefixlen(s: &[u8]) -> usize {
+        let n = s.len();
+        let mut prefix = 0;
+        let mut i = 0;
+        loop {
+            if i == n {
+                return prefix;
+            }
+            i += 1;
+            prefix = i;
+            while i + 1 < n && s[i] == b'.' && (s[i + 1].is_ascii_alphabetic() || s[i + 1] == b'~') {
+                i += 2;
+                while i < n && (s[i].is_ascii_alphanumeric() || s[i] == b'~') {
+                    i += 1;
+                }
+            }
+        }
+    }
+    fn order(s: &[u8], pos: usize) -> i32 {
+        if pos >= s.len() {
+            return -1;
+        }
+        let c = s[pos];
+        if c.is_ascii_digit() {
+            0
+        } else if c.is_ascii_alphabetic() {
+            c as i32
+        } else if c == b'~' {
+            -2
+        } else {
+            c as i32 + 256
+        }
+    }
+    fn verrevcmp(s1: &[u8], s2: &[u8]) -> i32 {
+        let (l1, l2) = (s1.len(), s2.len());
+        let (mut p1, mut p2) = (0, 0);
+        while p1 < l1 || p2 < l2 {
+            let mut first_diff = 0;
+            while (p1 < l1 && !s1[p1].is_ascii_digit()) || (p2 < l2 && !s2[p2].is_ascii_digit()) {
+                let (c1, c2) = (order(s1, p1), order(s2, p2));
+                if c1 != c2 {
+                    return c1 - c2;
+                }
+                p1 += 1;
+                p2 += 1;
+            }
+            while p1 < l1 && s1[p1] == b'0' {
+                p1 += 1;
+            }
+            while p2 < l2 && s2[p2] == b'0' {
+                p2 += 1;
+            }
+            while p1 < l1 && p2 < l2 && s1[p1].is_ascii_digit() && s2[p2].is_ascii_digit() {
+                if first_diff == 0 {
+                    first_diff = s1[p1] as i32 - s2[p2] as i32;
+                }
+                p1 += 1;
+                p2 += 1;
+            }
+            if p1 < l1 && s1[p1].is_ascii_digit() {
+                return 1;
+            }
+            if p2 < l2 && s2[p2].is_ascii_digit() {
+                return -1;
+            }
+            if first_diff != 0 {
+                return first_diff;
+            }
+        }
+        0
+    }
+    use std::cmp::Ordering::*;
+    let r = (|| {
+        if a.is_empty() {
+            return if b.is_empty() { 0 } else { -1 };
+        }
+        if b.is_empty() {
+            return 1;
+        }
+        if a[0] == b'.' {
+            if b[0] != b'.' {
+                return -1;
+            }
+            let (ad, bd) = (a.len() == 1, b.len() == 1);
+            if ad {
+                return if bd { 0 } else { -1 };
+            }
+            if bd {
+                return 1;
+            }
+            let (add, bdd) = (a[1] == b'.' && a.len() == 2, b[1] == b'.' && b.len() == 2);
+            if add {
+                return if bdd { 0 } else { -1 };
+            }
+            if bdd {
+                return 1;
+            }
+        } else if b[0] == b'.' {
+            return 1;
+        }
+        let (ap, bp) = (prefixlen(a), prefixlen(b));
+        let one_pass = ap == a.len() && bp == b.len();
+        let r = verrevcmp(&a[..ap], &b[..bp]);
+        if r != 0 || one_pass {
+            r
+        } else {
+            verrevcmp(a, b)
+        }
+    })();
+    match r {
+        x if x < 0 => Less,
+        0 => Equal,
+        _ => Greater,
+    }
+}
+
+/// GNU `sort` (C locale) with `-k N,N` keys of the given kinds.
+pub fn gnu_sort_keys(lines: &mut [String], keys: &[(usize, SortKey)]) {
     fn field(l: &str, k: usize) -> &str {
         let b = l.as_bytes();
         let blank = |c: u8| c == b' ' || c == b'\t';
@@ -330,7 +464,11 @@ pub fn gnu_sort(lines: &mut [String], keys: &[(usize, bool)]) {
     lines.sort_by(|a, b| {
         for &(k, n) in keys {
             let (fa, fb) = (field(a, k), field(b, k));
-            let o = if n { num(fa).partial_cmp(&num(fb)).unwrap_or(std::cmp::Ordering::Equal) } else { fa.as_bytes().cmp(fb.as_bytes()) };
+            let o = match n {
+                SortKey::Numeric => num(fa).partial_cmp(&num(fb)).unwrap_or(std::cmp::Ordering::Equal),
+                SortKey::Version => filevercmp(fa.as_bytes(), fb.as_bytes()),
+                SortKey::Text => fa.as_bytes().cmp(fb.as_bytes()),
+            };
             if o != std::cmp::Ordering::Equal {
                 return o;
             }

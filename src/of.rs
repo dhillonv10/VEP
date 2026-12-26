@@ -266,7 +266,12 @@ impl OutCfg {
             clin_sig_allele: cfg.s("clin_sig_allele").map(|v| v != "0").unwrap_or(true),
             pubmed: cfg.on("pubmed"),
             max_af: cfg.on("max_af"),
-            freq_groups: crate::colocated::FREQUENCY_KEYS.iter().filter(|(g, _)| cfg.on(g)).map(|(g, _)| g.to_string()).collect(),
+            // OutputFactory::JSON::new turns on af_1kg and all gnomAD groups
+            freq_groups: crate::colocated::FREQUENCY_KEYS
+                .iter()
+                .filter(|(g, _)| cfg.on(g) || (cfg.s("output_format") == Some("json") && *g != "af"))
+                .map(|(g, _)| g.to_string())
+                .collect(),
             vcf_info_field: cfg.s("vcf_info_field").filter(|s| !s.is_empty()).unwrap_or("CSQ").to_string(),
             flag_fields: ff,
             fields,

@@ -32,6 +32,8 @@ mod lof;
 mod denovo;
 mod utr;
 mod conservation;
+mod g2p;
+mod paralogues;
 pub mod tabixdata;
 
 /// Everything a plugin may look at for one VariationFeatureOverlapAllele.
@@ -116,7 +118,27 @@ impl<'a> Pctx<'a> {
     pub fn terms(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.a.r.consequences.iter().map(|c| c.term())
     }
+    /// get_all_OverlapConsequences as VEP lists them: by tier, and within
+    /// a tier in the key order of %OVERLAP_CONSEQUENCES.
+    pub fn oc_terms(&self) -> Vec<&'static str> {
+        let mut t: Vec<&'static str> = self.terms().collect();
+        t.sort_by_key(|x| SORTED_OCS.iter().position(|y| y == x).unwrap_or(usize::MAX));
+        t
+    }
 }
+
+/// @SORTED_OVERLAP_CONSEQUENCES under PERL_HASH_SEED=0.
+const SORTED_OCS: &[&str] = &[
+    "transcript_amplification", "transcript_ablation", "TF_binding_site_variant", "regulatory_region_amplification",
+    "mature_miRNA_variant", "regulatory_region_ablation", "TFBS_ablation", "TFBS_amplification", "regulatory_region_variant",
+    "non_coding_transcript_exon_variant", "start_retained_variant", "downstream_gene_variant", "splice_acceptor_variant",
+    "NMD_transcript_variant", "feature_truncation", "synonymous_variant", "splice_region_variant", "3_prime_UTR_variant",
+    "splice_donor_region_variant", "missense_variant", "coding_sequence_variant", "incomplete_terminal_codon_variant",
+    "5_prime_UTR_variant", "intron_variant", "feature_elongation", "frameshift_variant", "non_coding_transcript_variant",
+    "inframe_deletion", "splice_donor_5th_base_variant", "coding_transcript_variant", "splice_polypyrimidine_tract_variant",
+    "start_lost", "stop_gained", "inframe_insertion", "splice_donor_variant", "upstream_gene_variant",
+    "stop_retained_variant", "protein_altering_variant", "stop_lost", "sequence_variant", "intergenic_variant",
+];
 
 /// What run returns: fields to add to the line, or skip the line.
 pub enum Out {
@@ -175,8 +197,25 @@ pub trait Plugin: Send + Sync {
     fn config_set(&self) -> Vec<(&'static str, String)> {
         vec![]
     }
+    /// BaseVepPlugin::finish, called once after the last line is written.
+    fn finish(&self) -> Result<(), String> {
+        Ok(())
+    }
     fn replaced_predictions(&self, _tr_id: &str) -> Option<std::sync::Arc<std::collections::HashMap<String, crate::cache::PredMatrix>>> {
         None
+    }
+}
+
+/// Helper functions plugins ship for preparing their data, run as
+/// `vep-rs plugin_tool PLUGIN FUNCTION ARGS...`.
+pub fn run_tool(args: &[String]) -> Result<(), String> {
+    let usage = "usage: vep-rs plugin_tool Paralogues prepare_matches_file RESULTS_VCF [OUTFILE]";
+    match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+        (Some("Paralogues"), Some("prepare_matches_file")) => {
+            let f = args.get(2).ok_or(usage)?;
+            paralogues::prepare_matches_file(f, args.get(3).map(String::as_str))
+        }
+        _ => Err(usage.into()),
     }
 }
 
@@ -262,6 +301,8 @@ fn registry() -> Vec<(&'static str, Ctor)> {
     r.extend(denovo::registry());
     r.extend(utr::registry());
     r.extend(conservation::registry());
+    r.extend(g2p::registry());
+    r.extend(paralogues::registry());
     r
 }
 
