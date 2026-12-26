@@ -141,6 +141,9 @@ pub struct LoadStats {
     pub seqnames: std::collections::HashSet<String>,
     pub transcripts: usize,
     pub skipped_types: HashMap<String, usize>,
+    /// chr -> 1 Mb region bin -> skipped feature types with a record VEP's
+    /// region scan of that bin reads, in file order
+    pub skipped_bins: HashMap<String, std::collections::BTreeMap<i64, Vec<String>>>,
     pub orphans: usize,
 }
 
@@ -148,7 +151,7 @@ pub fn load(path: &Path, vep_compat: bool) -> Result<(Vec<Transcript>, LoadStats
     let fmt = detect_format(path);
     let short_name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let include: &[&str] = if fmt == Format::Gff { GFF_INCLUDE } else { GTF_INCLUDE };
-    let mut stats = LoadStats { seqnames: Default::default(), transcripts: 0, skipped_types: HashMap::new(), orphans: 0 };
+    let mut stats = LoadStats { seqnames: Default::default(), transcripts: 0, skipped_types: HashMap::new(), skipped_bins: HashMap::new(), orphans: 0 };
 
     let mut recs: Vec<Rec> = Vec::new();
     let mut seen_lines: std::collections::HashSet<u64> = std::collections::HashSet::new();
@@ -169,6 +172,16 @@ pub fn load(path: &Path, vep_compat: bool) -> Result<(Vec<Transcript>, LoadStats
         let included = include.contains(&ftype);
         if (vep_compat && !included) || (!vep_compat && ALWAYS_SKIP.contains(&ftype)) {
             *stats.skipped_types.entry(ftype.to_string()).or_default() += 1;
+            if let (Ok(st), Ok(en)) = (f[3].parse::<i64>(), f[4].parse::<i64>()) {
+                // a scan of bin b covers starts up to (b+1) Mb and ends from b Mb
+                let bins = stats.skipped_bins.entry(f[0].to_string()).or_default();
+                for b in ((st - 1).max(0) / 1_000_000)..=(en.max(st) / 1_000_000) {
+                    let v = bins.entry(b).or_default();
+                    if !v.iter().any(|t| t == ftype) {
+                        v.push(ftype.to_string());
+                    }
+                }
+            }
             continue;
         }
         // VEP de-duplicates identical records by md5 of the line.

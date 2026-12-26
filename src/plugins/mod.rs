@@ -16,6 +16,9 @@ mod scores;
 mod simple;
 mod splice;
 mod tabixmisc;
+mod gwas_go;
+mod subsetvcf;
+mod dbonly;
 pub mod tabixdata;
 
 /// Everything a plugin may look at for one VariationFeatureOverlapAllele.
@@ -196,6 +199,9 @@ fn registry() -> Vec<(&'static str, Ctor)> {
     r.extend(dbnsfp::registry());
     r.extend(protein::registry());
     r.extend(tabixmisc::registry());
+    r.extend(gwas_go::registry());
+    r.extend(subsetvcf::registry());
+    r.extend(dbonly::registry());
     r
 }
 

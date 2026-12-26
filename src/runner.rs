@@ -322,6 +322,14 @@ fn expand_chr_list(list: &[String]) -> Vec<String> {
     out
 }
 
+/// Feature types a GFF/GTF source skips, per region bin, for VEP's
+/// warning on reading one.
+pub struct GffSkips {
+    name: String,
+    bins: HashMap<String, std::collections::BTreeMap<i64, Vec<String>>>,
+    seen: HashSet<(String, i64)>,
+}
+
 pub struct Runner {
     cfg: Config,
     oc: OutCfg,
@@ -331,6 +339,7 @@ pub struct Runner {
     genome: Option<Genome>,
     sources: Vec<SourceInfo>,
     pub warner: Warner,
+    gff_skips: Vec<GffSkips>,
     stats: Stats,
     threads: usize,
     chr_filter: Vec<String>,
@@ -607,6 +616,7 @@ impl Runner {
         let mut customs: Vec<crate::custom::CustomSource> = Vec::new();
         let mut all_trs: Vec<Transcript> = Vec::new();
         let mut valid_chroms = HashSet::new();
+        let mut gff_skips: Vec<GffSkips> = Vec::new();
         for c in cfg.list("custom") {
             let spec = parse_custom(&c)?;
             if cfg.on("no_remote") && (spec.file.starts_with("http://") || spec.file.starts_with("ftp://")) {
@@ -616,15 +626,9 @@ impl Runner {
                 "gff" | "gtf" => {
                     let t0 = std::time::Instant::now();
                     let (trs, st) = annotation::load(Path::new(&spec.file), compat)?;
-                    if compat {
-                        let mut types: Vec<&String> = st.skipped_types.keys().collect();
-                        types.sort();
-                        for t in types {
-                            warner.warn(&format!(
-                                "Ignoring '{}' feature_type from {} GFF/GTF file. This feature_type is not supported in VEP.",
-                                t, spec.short_name
-                            ));
-                        }
+                    if compat && !st.skipped_bins.is_empty() {
+                        // VEP warns as its region scans meet the records
+                        gff_skips.push(GffSkips { name: spec.short_name.clone(), bins: st.skipped_bins.clone(), seen: HashSet::new() });
                     }
                     if cfg.on("verbose") {
                         eprintln!("Loaded {} transcripts from {} in {:.1}s", st.transcripts, spec.file, t0.elapsed().as_secs_f64());
@@ -742,6 +746,7 @@ impl Runner {
             genome,
             sources,
             warner,
+            gff_skips,
             stats: Stats::default(),
             threads,
             chr_filter,
@@ -1430,6 +1435,39 @@ impl Runner {
         (out, rejoin)
     }
 
+    /// The skipped-feature-type warnings of the GFF/GTF region bins
+    /// (1 Mb, with the up/downstream margin) this buffer makes VEP read.
+    fn warn_gff_skips(&mut self, vfs: &[Vf], ud: i64) {
+        let mut spans: Vec<(String, i64, i64)> = Vec::new();
+        for vf in vfs.iter().filter(|v| !v.vep_skip) {
+            spans.push((vf.chr.clone(), vf.start, vf.end));
+            for b in of::sv_breakends(vf) {
+                spans.push((b.chr.clone(), b.pos, b.pos));
+            }
+        }
+        let mut msgs = Vec::new();
+        for g in self.gff_skips.iter_mut() {
+            for (c, s, e) in &spans {
+                let Some(bins) = g.bins.get(c.as_str()) else { continue };
+                let (lo, hi) = ((s - ud - 1).div_euclid(1_000_000), (e + ud - 1).div_euclid(1_000_000));
+                for b in lo.max(0)..=hi {
+                    if !g.seen.insert((c.clone(), b)) {
+                        continue;
+                    }
+                    for t in bins.get(&b).into_iter().flatten() {
+                        msgs.push(format!(
+                            "Ignoring '{}' feature_type from {} GFF/GTF file. This feature_type is not supported in VEP.",
+                            t, g.name
+                        ));
+                    }
+                }
+            }
+        }
+        for m in msgs {
+            self.warner.warn(&m);
+        }
+    }
+
     fn process_buffer(&mut self, vfs: Vec<Vf>, out: &mut Box<dyn Write>) -> Result<(), String> {
         let (mut vfs, rejoin) = if self.oc.minimal { self.split_variants(vfs) } else { (vfs, false) };
         self.load_cache_regions(&vfs)?;
@@ -1458,6 +1496,9 @@ impl Runner {
         let seq_ref: &[u8] = seq.as_deref().map(|s| s.as_slice()).unwrap_or(&empty);
         // the transcripts VEP loads for this buffer, per source chromosome
         let ud = self.oc.up.max(self.oc.down);
+        if !self.gff_skips.is_empty() {
+            self.warn_gff_skips(&vfs, ud);
+        }
         let mut vis: HashMap<String, Vis> = HashMap::new();
         let mut mate_keys: Vec<String> = Vec::new();
         for vf in &vfs {

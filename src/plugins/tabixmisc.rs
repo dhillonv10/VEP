@@ -21,6 +21,8 @@ pub fn registry() -> Vec<(&'static str, super::Ctor)> {
         ("SpliceVault", splicevault),
         ("OpenTargets", opentargets),
         ("IntAct", intact),
+        ("ReferenceQuality", reference_quality),
+        ("StructuralVariantOverlap", sv_overlap),
     ]
 }
 
@@ -1109,10 +1111,7 @@ struct Mastermind {
     mutation_off: bool,
     only_mmid3: bool,
     url: bool,
-    cache: bool,
-    synonyms_file: Option<String>,
-    syn: std::sync::Mutex<Option<HashMap<String, Vec<String>>>>,
-    syn_cache: std::sync::Mutex<HashMap<String, String>>,
+    nc: NcName,
 }
 
 fn mastermind(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
@@ -1130,14 +1129,23 @@ fn mastermind(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, Stri
         mutation_off: m,
         only_mmid3: o,
         url: u,
-        cache: cfg.on("cache"),
-        synonyms_file: cfg.s("synonyms").map(String::from),
-        syn: std::sync::Mutex::new(None),
-        syn_cache: Default::default(),
+        nc: NcName::new(cfg),
     }))
 }
 
-impl Mastermind {
+/// The RefSeq (NC_) name of a chromosome, from the cache's chromosome
+/// synonyms, as Mastermind and ReferenceQuality look it up.
+struct NcName {
+    cache: bool,
+    synonyms_file: Option<String>,
+    syn: std::sync::Mutex<Option<HashMap<String, Vec<String>>>>,
+    found: std::sync::Mutex<HashMap<String, String>>,
+}
+
+impl NcName {
+    fn new(cfg: &Config) -> NcName {
+        NcName { cache: cfg.on("cache"), synonyms_file: cfg.s("synonyms").map(String::from), syn: Default::default(), found: Default::default() }
+    }
     /// VEP's chromosome_synonyms (split on whitespace, both directions)
     fn synonyms(&self, chr: &str) -> Vec<String> {
         let mut g = self.syn.lock().unwrap();
@@ -1163,6 +1171,22 @@ impl Mastermind {
         });
         m.get(chr).cloned().unwrap_or_default()
     }
+    fn get(&self, chr: &str) -> Option<String> {
+        if let Some(c) = self.found.lock().unwrap().get(chr) {
+            return Some(c.clone());
+        }
+        if !self.cache {
+            return None;
+        }
+        let mut nc: Vec<String> = self.synonyms(chr).into_iter().filter(|s| s.contains("NC_")).collect();
+        if nc.is_empty() && chr.starts_with("chr") {
+            let tmp = regex::Regex::new("(?i)^chr").unwrap().replace(chr, "").into_owned();
+            nc = self.synonyms(&tmp).into_iter().filter(|s| s.contains("NC_")).collect();
+        }
+        let c = nc.into_iter().next()?;
+        self.found.lock().unwrap().insert(chr.to_string(), c.clone());
+        Some(c)
+    }
 }
 
 impl Plugin for Mastermind {
@@ -1183,24 +1207,7 @@ impl Plugin for Mastermind {
     fn run(&self, p: &Pctx, _: &Hash) -> Out {
         let Some(t) = p.transcript() else { return Out::none() };
         let vf = p.vf;
-        let chr = vf.chr.clone();
-        let cached = self.syn_cache.lock().unwrap().get(&chr).cloned();
-        let new_chr = match cached {
-            Some(c) => c,
-            None => {
-                if !self.cache {
-                    return Out::none();
-                }
-                let mut nc: Vec<String> = self.synonyms(&chr).into_iter().filter(|s| s.contains("NC_")).collect();
-                if nc.is_empty() && chr.starts_with("chr") {
-                    let tmp = regex::Regex::new("(?i)^chr").unwrap().replace(&chr, "").into_owned();
-                    nc = self.synonyms(&tmp).into_iter().filter(|s| s.contains("NC_")).collect();
-                }
-                let Some(c) = nc.into_iter().next() else { return Out::none() };
-                self.syn_cache.lock().unwrap().insert(chr.clone(), c.clone());
-                c
-            }
-        };
+        let Some(new_chr) = self.nc.get(&vf.chr) else { return Out::none() };
         let (only_mmid3, url) = (self.only_mmid3, self.url);
         let parse = move |l: &str, _: &TabixFile| -> Option<MmRec> {
             let v: Vec<&str> = l.split('\t').collect();
@@ -2104,5 +2111,371 @@ impl Plugin for IntAct {
             return Out::Fields(hash);
         }
         Out::none()
+    }
+}
+
+// ------------------------------------------------------ ReferenceQuality
+
+struct ReferenceQuality {
+    src: TabixSource<KeyedRec>,
+    nc: NcName,
+    joined: bool,
+}
+
+fn reference_quality(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let h = params_to_hash(&params).unwrap_or_default();
+    let mut src = TabixSource::open_lazy(&super::scores::files_from_params(&params)).no_expand();
+    src.user_params(&h);
+    Ok(Box::new(ReferenceQuality { src, nc: NcName::new(cfg), joined: cfg.on("vcf") || cfg.on("tab") }))
+}
+
+impl Plugin for ReferenceQuality {
+    fn name(&self) -> &str {
+        "ReferenceQuality"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        vec![("ReferenceQuality".into(), "Indicates quality of reference genome at input position - https://www.ncbi.nlm.nih.gov/grc/human/issues".into())]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let vf = p.vf;
+        let Some(new_chr) = self.nc.get(&vf.chr) else { return Out::none() };
+        let (mut s, mut e) = (vf.start, vf.end);
+        if s > e {
+            std::mem::swap(&mut s, &mut e);
+        }
+        let parse = |l: &str, _: &TabixFile| -> Option<KeyedRec> {
+            let v: Vec<&str> = l.split('\t').collect();
+            let g = |i: usize| v.get(i).copied().unwrap_or("").to_string();
+            Some(KeyedRec { start: crate::perl::num(&g(3)) as i64, end: crate::perl::num(&g(4)) as i64, r: String::new(), alt: String::new(), id: g(8), result: vec![] })
+        };
+        let data = match self.src.get_data(&new_chr, s, e, None, &parse) {
+            Ok(d) => d,
+            Err(e) => return Out::Die(e),
+        };
+        let mut combined: std::collections::BTreeMap<String, Option<String>> = Default::default();
+        let mut counter = 1;
+        let re = regex::Regex::new("[;=]").unwrap();
+        for d in &data {
+            if !crate::perl::truthy(Some(&d.id)) {
+                continue;
+            }
+            let mut parts: Vec<&str> = re.split(&d.id).collect();
+            while parts.last().is_some_and(|x| x.is_empty()) {
+                parts.pop();
+            }
+            let mut single: Vec<(String, Option<String>)> = Vec::new();
+            for kv in parts.chunks(2) {
+                let k = kv[0].to_string();
+                let v = kv.get(1).map(|x| x.to_string());
+                single.retain(|(x, _)| *x != k);
+                single.push((k, v));
+            }
+            let status = single.iter().find(|(k, _)| k == "status").map(|(_, v)| v.clone());
+            if let Some(Some(st)) = &status {
+                if st == "Resolved" {
+                    continue;
+                }
+            }
+            for (k, v) in single {
+                if ["chr", "status", "affectVersion", "fixVersion"].contains(&k.as_str()) {
+                    continue;
+                }
+                combined.insert(format!("ReferenceQuality_Issue{counter}_{k}"), v);
+            }
+            counter += 1;
+        }
+        if !self.joined {
+            return Out::Fields(combined.into_iter().map(|(k, v)| (k, pv(v.as_deref()))).collect());
+        }
+        let s: Vec<String> = combined.into_iter().map(|(k, v)| format!("{k}={}", v.unwrap_or_default())).collect();
+        Out::one("ReferenceQuality", s.join("~"))
+    }
+}
+
+// ---------------------------------------------- StructuralVariantOverlap
+
+struct SvOverlap {
+    file: TabixFile,
+    distance: Option<f64>,
+    match_type: Option<String>,
+    percent: f64,
+    same_type: bool,
+    label: String,
+    reciprocal: bool,
+    cols: Vec<String>,
+    desc: HashMap<String, String>,
+}
+
+/// One record as the legacy parse_line({format => 'vcf'}) reads it.
+pub(super) struct LegacyVf {
+    pub start: i64,
+    pub end: i64,
+    pub name: Option<String>,
+    pub class: Option<String>,
+    pub line: String,
+    /// None for a structural variant
+    pub allele_string: Option<String>,
+}
+
+/// %Bio::EnsEMBL::Variation::Utils::Config::SO_TERMS
+fn legacy_so_term(t: &str) -> Option<&'static str> {
+    Some(match t {
+        "INS" => "insertion",
+        "INS_ME" => "mobile_element_insertion",
+        "INS_ALU" => "Alu_insertion",
+        "INS_HERV" => "HERV_insertion",
+        "INS_LINE1" => "LINE1_insertion",
+        "INS_SVA" => "SVA_insertion",
+        "DEL" => "deletion",
+        "DEL_ME" => "mobile_element_deletion",
+        "DEL_ALU" => "Alu_deletion",
+        "DEL_HERV" => "HERV_deletion",
+        "DEL_LINE1" => "LINE1_deletion",
+        "DEL_SVA" => "SVA_deletion",
+        "TREP" => "tandem_repeat",
+        "TDUP" => "tandem_duplication",
+        "DUP" => "duplication",
+        "CNV" => "copy_number_variation",
+        "INV" => "inversion",
+        "BND" => "chromosome_breakpoint",
+        _ => return None,
+    })
+}
+
+pub(super) fn legacy_parse_vcf(line: &str) -> Option<LegacyVf> {
+    let d: Vec<&str> = line.split_whitespace().collect();
+    let g = |i: usize| d.get(i).copied().unwrap_or("");
+    let (r, mut alt) = (g(3).to_string(), g(4).to_string());
+    let mut start = crate::perl::num(g(1)) as i64;
+    if !crate::perl::truthy(Some(g(0))) || start == 0 || !crate::perl::truthy(Some(&r)) || !crate::perl::truthy(Some(&alt)) {
+        return None;
+    }
+    if alt == "." {
+        return None;
+    }
+    let mut end = start + r.len() as i64 - 1;
+    let name = Some(g(2).to_string()).filter(|n| n != ".");
+    let acgt = regex::Regex::new(r"^[ACGT,]+$").unwrap();
+    if !acgt.is_match(&format!("{r}{alt}")) && g(7).contains("SVTYPE") {
+        let mut info: HashMap<&str, Option<&str>> = HashMap::new();
+        for bit in g(7).split(';') {
+            let mut it = bit.split('=');
+            info.insert(it.next().unwrap_or(""), it.next());
+        }
+        start += 1;
+        if let Some(Some(e)) = info.get("END") {
+            end = crate::perl::num(e) as i64;
+        } else if let Some(Some(l)) = info.get("SVLEN") {
+            end = start + (crate::perl::num(l) as i64).abs() - 1;
+        }
+        let typ: Option<String> = if alt.contains(['<', '[', ']', '>']) {
+            let t = alt.replace(['<', '>'], "");
+            let t = regex::Regex::new(":.+").unwrap().replace_all(&t, "").into_owned();
+            if start >= end && t.to_lowercase().contains("del") {
+                return None;
+            }
+            Some(t)
+        } else {
+            info.get("SVTYPE").copied().flatten().map(String::from)
+        };
+        let class = typ.map(|t| legacy_so_term(&t).map(String::from).unwrap_or(t));
+        return Some(LegacyVf { start, end, name, class, line: line.to_string(), allele_string: None });
+    }
+    let alts: Vec<&str> = alt.split(',').collect();
+    let is_indel = alts.iter().any(|a| a.starts_with(['D', 'I']) || a.len() != r.len());
+    let mut rr = r.clone();
+    if alt.contains(',') {
+        if is_indel {
+            let firsts: std::collections::HashSet<&str> = std::iter::once(r.as_str()).chain(alts.iter().copied()).filter(|x| !x.contains('*')).map(|x| x.get(..1).unwrap_or("")).collect();
+            if firsts.len() == 1 {
+                rr = r.get(1..).filter(|x| !x.is_empty()).unwrap_or("-").to_string();
+                start += 1;
+                alt = alts
+                    .iter()
+                    .map(|a| {
+                        let a = if a.contains('*') { a.to_string() } else { a.get(1..).unwrap_or("").to_string() };
+                        if a.is_empty() { "-".to_string() } else { a }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("/");
+            } else {
+                alt = alts.join("/");
+            }
+        } else {
+            alt = alt.replace(',', "/");
+        }
+    } else if is_indel && r.get(..1) == alt.get(..1) {
+        rr = r.get(1..).filter(|x| !x.is_empty()).unwrap_or("-").to_string();
+        alt = alt.get(1..).filter(|x| !x.is_empty()).unwrap_or("-").to_string();
+        start += 1;
+    }
+    let class = Some(crate::vcf::so_variation_class(&format!("{rr}/{alt}")).to_string());
+    Some(LegacyVf { start, end, name, class, line: line.to_string(), allele_string: Some(format!("{rr}/{alt}")) })
+}
+
+fn sv_overlap(_: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let h = params_to_hash(&params)?;
+    let Some(file) = h.get("file").filter(|f| crate::perl::truthy(Some(f))).cloned() else {
+        return Err("ERROR: file of annotations needed\n".into());
+    };
+    if !std::path::Path::new(&file).exists() {
+        return Err(format!("ERROR: file {file} not found\n"));
+    }
+    if !std::path::Path::new(&format!("{file}.tbi")).exists() {
+        return Err(format!("ERROR: Tabix index file {file}.tbi not found\n"));
+    }
+    if let Some(m) = h.get("match_type") {
+        if m != "within" && m != "surrounding" {
+            return Err(format!("ERROR: StructuralVariantOverlap match type : {m}not recognised . Select within or surrounding\n"));
+        }
+    }
+    let t = |k: &str| h.get(k).filter(|v| crate::perl::truthy(Some(v))).cloned();
+    let f = TabixFile::open(&file)?;
+    let mut cols: Vec<String> = Vec::new();
+    if let Some(c) = t("cols") {
+        for x in c.split(':') {
+            if !cols.iter().any(|y| y == x) {
+                cols.push(x.to_string());
+            }
+        }
+        while cols.last().is_some_and(|x| x.is_empty()) {
+            cols.pop();
+        }
+    }
+    // get_header_desc: INFO lines of `tabix -h FILE 1:1-1`
+    let mut desc = HashMap::new();
+    if !cols.is_empty() {
+        let mut lines = f.header.clone();
+        lines.extend(f.query_exact("1", 1, 1));
+        let re = regex::Regex::new("[,><]").unwrap();
+        for l in lines {
+            if !l.contains("INFO") {
+                continue;
+            }
+            let mut key: Option<String> = None;
+            for d in re.split(&format!("{l}\n")) {
+                if d.contains("ID") {
+                    key = d.split('=').nth(1).map(String::from);
+                } else if d.contains("Description") {
+                    desc.insert(key.clone().unwrap_or_default(), d.replacen("Description=", "", 1));
+                }
+            }
+        }
+    }
+    let num = |k: &str| t(k).map(|v| crate::perl::num(&v));
+    Ok(Box::new(SvOverlap {
+        file: f,
+        distance: num("distance"),
+        match_type: t("match_type"),
+        percent: num("percentage").unwrap_or(80.0),
+        same_type: num("same_type") == Some(1.0),
+        label: t("label").unwrap_or_else(|| "SV_overlap".into()),
+        reciprocal: num("reciprocal") == Some(1.0),
+        cols,
+        desc,
+    }))
+}
+
+impl Plugin for SvOverlap {
+    fn name(&self) -> &str {
+        "StructuralVariantOverlap"
+    }
+    fn header(&self) -> Vec<(String, String)> {
+        let l = &self.label;
+        let od = if self.reciprocal { "minimum reciprocal overlap as a percent" } else { "percent of input SV covered by reference SV" };
+        let mut h = vec![(format!("{l}_name"), "name of overlapping SV".to_string()), (format!("{l}_AF"), "frequency of overlapping SV".to_string()), (format!("{l}_PC"), od.to_string())];
+        for c in &self.cols {
+            let k = format!("{l}_{c}");
+            h.retain(|(x, _)| *x != k);
+            h.push((k, self.desc.get(c).cloned().unwrap_or_default()));
+        }
+        h
+    }
+    fn variant_feature_types(&self) -> Vec<&'static str> {
+        vec!["BaseVariationFeature"]
+    }
+    fn feature_types(&self) -> Vec<&'static str> {
+        vec!["Feature", "Intergenic"]
+    }
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
+        let vf = p.vf;
+        let class = vf.class_so_term();
+        if class == "BND" {
+            return Out::none();
+        }
+        let (start, end) = (vf.start, vf.end);
+        let length = end - start + 1;
+        if length <= 0 {
+            return Out::none();
+        }
+        let first_chr = self.file.seqnames().first().is_some_and(|n| n.contains("chr"));
+        let chr = if first_chr { format!("chr{}", vf.chr) } else { vf.chr.clone() };
+        let mut overlaps: Vec<(LegacyVf, f64)> = Vec::new();
+        for l in self.file.query_exact(&chr, start - 1, end) {
+            let Some(o) = legacy_parse_vcf(&l) else { continue };
+            if o.class.as_deref() == Some("BND") {
+                continue;
+            }
+            if self.same_type && o.class.as_deref() != Some(class.as_str()) {
+                continue;
+            }
+            match self.match_type.as_deref() {
+                Some("within") if start > o.start || end < o.end => continue,
+                Some("surrounding") if start < o.start || end > o.end => continue,
+                _ => {}
+            }
+            let mut found = f64::NAN;
+            if self.percent > 0.0 {
+                let os = start.max(o.start);
+                let oe = end.min(o.end);
+                found = 100.0 * (1 + oe - os) as f64 / length as f64;
+                if found <= self.percent {
+                    continue;
+                }
+                if self.reciprocal {
+                    let rl = o.end - o.start + 1;
+                    let rf = 100.0 * (1 + oe - os) as f64 / rl as f64;
+                    if rf <= self.percent {
+                        continue;
+                    }
+                    if rf < found {
+                        found = rf;
+                    }
+                }
+            }
+            if let Some(d) = self.distance {
+                if ((start - o.start).abs() as f64) >= d || ((end - o.end).abs() as f64) >= d {
+                    continue;
+                }
+            }
+            overlaps.push((o, found));
+        }
+        if overlaps.is_empty() {
+            return Out::none();
+        }
+        let l = &self.label;
+        let mut save: Vec<(String, Vec<String>)> = Vec::new();
+        let mut push = |k: String, v: String| match save.iter_mut().find(|(x, _)| *x == k) {
+            Some(e) => e.1.push(v),
+            None => save.push((k, vec![v])),
+        };
+        for (o, found) in &overlaps {
+            push(format!("{l}_name"), o.name.clone().unwrap_or_default());
+            push(format!("{l}_PC"), if found.is_nan() { String::new() } else { crate::perl::fmt_num(*found) });
+            let info_col = o.line.split_whitespace().nth(7).unwrap_or("").to_string();
+            let mut info: HashMap<String, Option<String>> = HashMap::new();
+            for att in info_col.split(';') {
+                let mut it = att.split('=');
+                info.insert(it.next().unwrap_or("").to_string(), it.next().map(String::from));
+            }
+            if !self.cols.is_empty() {
+                for c in &self.cols {
+                    push(format!("{l}_{c}"), info.get(c).cloned().flatten().unwrap_or_default());
+                }
+            } else {
+                push(format!("{l}_AF"), info.get("AF").cloned().flatten().unwrap_or_else(|| "-".into()));
+            }
+        }
+        Out::Fields(save.into_iter().map(|(k, v)| (k, V::S(v.join(",")))).collect())
     }
 }

@@ -228,3 +228,52 @@ pl_intact_min      | mixed21.vcf | --no_stats --vcf --plugin IntAct,mutation_fil
 pl_intact_json     | mixed21.vcf | --no_stats --json --plugin IntAct,mutation_file=plugins/intact_mutations.tsv,mapping_file=plugins/intact_map.tsv.gz,feature_ac=1,interaction_participants=1
 pl_intact_hgvs     | mixed21.vcf | --no_stats --hgvs --plugin IntAct,mutation_file=plugins/intact_mutations.tsv,mapping_file=plugins/intact_map.tsv.gz,feature_short_label=1
 pl_intact_species  | mixed21.vcf | --no_stats --species mus_musculus --plugin IntAct,mutation_file=plugins/intact_mutations.tsv,mapping_file=plugins/intact_map.tsv.gz
+pl_refquality_off  | mixed21.vcf | --no_stats --plugin ReferenceQuality,plugins/refquality.gff.gz
+h_refquality       | mixed21.vcf | --no_stats --plugin ReferenceQuality,plugins/refquality.gff.gz | h21
+h_refquality_tab   | mixed21.vcf | --no_stats --tab --plugin ReferenceQuality,plugins/refquality.gff.gz | h21
+h_refquality_json  | mixed21.vcf | --no_stats --json --plugin ReferenceQuality,plugins/refquality.gff.gz | h21
+pl_svoverlap       | sv21.vcf | --no_stats --plugin StructuralVariantOverlap,file=plugins/sv_ref.vcf.gz
+pl_svoverlap_opts  | sv21.vcf | --no_stats --plugin StructuralVariantOverlap,file=plugins/sv_ref.vcf.gz,percentage=50,reciprocal=1,same_type=1,label=gnomAD,cols=AF:POPMAX_AF
+pl_svoverlap_within | sv21.vcf | --no_stats --plugin StructuralVariantOverlap,file=plugins/sv_ref_chr.vcf.gz,match_type=within,distance=200,percentage=10
+pl_svoverlap_surr  | sv21.vcf | --no_stats --tab --plugin StructuralVariantOverlap,file=plugins/sv_ref.vcf.gz,match_type=surrounding,cols=AF
+pl_svoverlap_small | tiny.vcf | --no_stats --plugin StructuralVariantOverlap,file=plugins/sv_ref.vcf.gz
+pl_svoverlap_bad   | sv21.vcf | --no_stats --plugin StructuralVariantOverlap,file=plugins/sv_ref.vcf.gz,match_type=over
+pl_gwas          | mixed21.vcf | --no_stats --dir RUNDIR --plugin GWAS,file=plugins/gwas_catalog.tsv
+pl_gwas_gz_tab   | mixed21.vcf | --no_stats --tab --dir RUNDIR --plugin GWAS,file=plugins/gwas_catalog2.tsv.gz
+pl_gwas_json     | mixed21.vcf | --no_stats --json --dir RUNDIR --plugin GWAS,file=plugins/gwas_catalog.tsv
+pl_gwas_vcf      | mixed21.vcf | --no_stats --vcf --dir RUNDIR --plugin GWAS,file=plugins/gwas_catalog.tsv,type=curated
+pl_gwas_sstate   | mixed21.vcf | --no_stats --dir RUNDIR --plugin GWAS,file=plugins/34012112-GCST90000123-EFO_0004340.h.tsv,type=sstate
+pl_gwas_sstate_tab | mixed21.vcf | --no_stats --tab --dir RUNDIR --plugin GWAS,file=plugins/34012112-GCST90000123-EFO_0004340.h.tsv,type=sstate
+pl_gwas_badtype  | tiny.vcf | --no_stats --dir RUNDIR --plugin GWAS,file=plugins/gwas_catalog.tsv,type=other
+pl_gwas_nofile   | tiny.vcf | --no_stats --plugin GWAS,plugins/gwas_catalog.tsv
+pl_gwas_nodir    | tiny.vcf | --no_stats --dir RUNDIR/none --plugin GWAS,file=plugins/gwas_catalog.tsv
+pl_go            | mixed21.vcf | --no_stats --plugin GO,file=plugins/go_tr.gff.gz
+pl_go_json       | mixed21.vcf | --no_stats --json --plugin GO,file=plugins/go_tr.gff.gz
+pl_go_gene       | mixed21.vcf | --no_stats --plugin GO,file=plugins/go_gene.gff.gz,match=gene
+pl_go_symbol     | mixed21.vcf | --no_stats --tab --plugin GO,file=plugins/go_symbol.gff.gz,match=gene_symbol
+pl_go_badmatch   | tiny.vcf | --no_stats --plugin GO,file=plugins/go_tr.gff.gz,match=protein
+pl_go_noasm      | tiny.vcf | --no_stats --plugin GO,dir=plugins/go_dir
+h_go_dir         | mixed21.vcf | --no_stats --assembly GRCh38 --plugin GO,plugins/go_dir | h21
+h_go_dir_gene    | mixed21.vcf | --no_stats --json --assembly GRCh38 --plugin GO,dir=plugins/go_dir,match=gene | h21
+h_go_missing     | tiny.vcf | --no_stats --assembly GRCh38 --plugin GO,dir=plugins | h21
+h_go_remote      | tiny.vcf | --no_stats --plugin GO,remote | h21
+h_go_nodir       | tiny.vcf | --no_stats --plugin GO,dir=plugins/nonexistent | h21
+pl_subsetvcf       | mixed21.vcf | --no_stats --plugin SubsetVCF,file=plugins/subset.vcf.gz,name=SUB
+pl_subsetvcf_fields | mixed21.vcf | --no_stats --plugin SubsetVCF,file=plugins/subset.vcf.gz,name=gn,fields=AF*%AC%FLAGX
+pl_subsetvcf_json  | mixed21.vcf | --no_stats --json --plugin SubsetVCF,file=plugins/subset.vcf.gz,name=gn,fields=AF%FLAGX,filter=0
+pl_subsetvcf_tab   | mixed21.vcf | --no_stats --tab --plugin SubsetVCF,file=plugins/subset.vcf.gz,name=gn,fields=AF_*
+pl_subsetvcf_noname | tiny.vcf | --no_stats --plugin SubsetVCF,file=plugins/subset.vcf.gz
+pl_subsetvcf_nofld | tiny.vcf | --no_stats --plugin SubsetVCF,file=plugins/subset.vcf.gz,name=x,fields=ZZ
+pl_pheno           | mixed21.vcf | --no_stats --plugin Phenotypes,file=plugins/phenotypes.gvf.gz
+pl_pheno_json      | mixed21.vcf | --no_stats --json --plugin Phenotypes,file=plugins/phenotypes.gvf.gz
+pl_pheno_vcf       | mixed21.vcf | --no_stats --vcf --plugin Phenotypes,file=plugins/phenotypes.gvf.gz
+pl_pheno_feat      | mixed21.vcf | --no_stats --plugin Phenotypes,file=plugins/phenotypes.gvf.gz,phenotype_feature=1
+pl_pheno_feat_json | mixed21.vcf | --no_stats --json --plugin Phenotypes,file=plugins/phenotypes.gvf.gz,phenotype_feature=1
+pl_pheno_cols      | mixed21.vcf | --no_stats --tab --plugin 'Phenotypes,file=plugins/phenotypes.gvf.gz,cols=phenotype&source&clinvar_clin_sig&attrib_source&phenotype'
+pl_pheno_inc       | mixed21.vcf | --no_stats --plugin 'Phenotypes,file=plugins/phenotypes.gvf.gz,include_sources=ClinVar&OMIM&COSMIC,include_types=Gene&Variation&StructuralVariation'
+pl_pheno_excl      | mixed21.vcf | --no_stats --plugin 'Phenotypes,file=plugins/phenotypes.gvf.gz,exclude_types=Gene,exclude_sources=dbSNP'
+pl_pheno_idmatch   | mixed21.vcf | --no_stats --plugin Phenotypes,file=plugins/phenotypes.gvf.gz,id_match=1
+pl_pheno_sv        | sv21.vcf | --no_stats --plugin Phenotypes,file=plugins/phenotypes.gvf.gz
+pl_pheno_sv_json   | sv21.vcf | --no_stats --json --plugin Phenotypes,file=plugins/phenotypes.gvf.gz,phenotype_feature=1
+h_pheno_dir        | mixed21.vcf | --no_stats --assembly GRCh38 --plugin Phenotypes,dir=plugins/pheno_dir | h21
+h_pheno_missing    | tiny.vcf | --no_stats --plugin Phenotypes,dir=plugins | h21

@@ -10,6 +10,8 @@ run() {
   local name=$1 input=$2 args=$3 src=$4
   [ -s truth/matrix/$name.out ] && return 0
   args=${args//STATSFILE/truth/matrix/$name.stats}
+  # RUNDIR: a fresh directory per run, for files a plugin writes
+  case "$args" in *RUNDIR*) rm -rf truth/matrix/$name.d; mkdir -p truth/matrix/$name.d; args=${args//RUNDIR/truth/matrix/$name.d} ;; esac
   # plugins come from a VEP_plugins checkout (VEP_PLUGINS=/path/to/VEP_plugins)
   case "$args" in *--plugin*) args="$args --dir_plugins ${VEP_PLUGINS:?set VEP_PLUGINS to a VEP_plugins checkout}" ;; esac
   eval "PATH=$E:\$PATH $E/perl $E/vep -i $input $src --force_overwrite $args -o truth/matrix/$name.out" > truth/matrix/$name.log 2>&1

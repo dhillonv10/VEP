@@ -55,6 +55,11 @@ impl TabixFile {
         Ok(TabixFile { path: file.to_string(), tbx: Mutex::new(t), valid, chr_map: Mutex::new(HashMap::new()), header })
     }
 
+    /// `tabix -l`
+    pub fn seqnames(&self) -> &[String] {
+        &self.valid
+    }
+
     /// The last '#' header line, without the '#', split on tabs
     /// (`tabix -h file 1:1-1`, last line).
     pub fn columns(&self) -> Vec<String> {

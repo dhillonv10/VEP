@@ -142,3 +142,12 @@ pub fn sprintf_f(f: f64, p: usize) -> String {
 pub fn looks_like_number(s: &str) -> bool {
     crate::json::looks_like_number(s)
 }
+
+/// Perl's `$!` text for an I/O error ("No such file or directory").
+pub fn errno_text(e: &std::io::Error) -> String {
+    let s = e.to_string();
+    match s.rfind(" (os error ") {
+        Some(i) => s[..i].to_string(),
+        None => s,
+    }
+}

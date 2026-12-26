@@ -699,4 +699,238 @@ with open(pmap, "w") as fm, open(pmut, "w") as fu:
         fm.write("21\t%d\t%d\t%s\t%s\t.\t%s\n" % row)
 bgzip_tabix(pmap, "-s", "1", "-b", "2", "-e", "3")
 
+# ReferenceQuality: GRC issues on the RefSeq chromosome name
+p = os.path.join(out, "refquality.gff")
+with open(p, "w") as fh:
+    rows = []
+    for pos, r, a in sites:
+        if rnd.random() < 0.7:
+            continue
+        st = pos - rnd.randint(0, 500)
+        en = pos + rnd.randint(0, 500)
+        st2 = rnd.choice(["Open", "Resolved", "Under Review"])
+        note = "chr=21;status=%s;type=%s;affectVersion=GRCh38.p13;fixVersion=;key=HG-%d" % (st2, rnd.choice(["Clone Problem", "Path Problem"]), rnd.randint(1, 3000))
+        k = rnd.random()
+        if k < 0.1:
+            note = "type=Variation;key=HG-%d" % rnd.randint(1, 3000)
+        elif k < 0.15:
+            note = note + ";summary=odd=pair"
+        rows.append((st, en, note))
+    for st, en, note in sorted(rows):
+        fh.write("NC_000021.9\tGRC\tissue\t%d\t%d\t.\t+\t.\t%s\n" % (st, en, note))
+bgzip_tabix(p, "-p", "gff")
+
+# StructuralVariantOverlap: reference SVs around the test SVs, plus small
+# variants
+svs = []
+for l in open(os.path.join(td, "sv21.vcf")):
+    if l.startswith("#"):
+        continue
+    f = l.rstrip("\n").split("\t")
+    info = dict(kv.split("=", 1) for kv in f[7].split(";") if "=" in kv)
+    if "END" in info:
+        svs.append((int(f[1]), int(info["END"]), info.get("SVTYPE", "")))
+for name, chrname in (("sv_ref", "21"), ("sv_ref_chr", "chr21")):
+    p = os.path.join(out, name + ".vcf")
+    with open(p, "w") as fh:
+        fh.write("##fileformat=VCFv4.2\n")
+        fh.write('##INFO=<ID=SVTYPE,Number=1,Type=String,Description="Type of SV">\n')
+        fh.write('##INFO=<ID=END,Number=1,Type=Integer,Description="End position">\n')
+        fh.write('##INFO=<ID=AF,Number=A,Type=Float,Description="Allele frequency, overall">\n')
+        fh.write('##INFO=<ID=POPMAX_AF,Number=1,Type=Float,Description="Max AF">\n')
+        fh.write("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
+        rows = []
+        for st, en, ty in svs:
+            ln = en - st
+            for k in range(rnd.randint(0, 3)):
+                s2 = st + int(ln * rnd.uniform(-0.15, 0.15))
+                e2 = en + int(ln * rnd.uniform(-0.15, 0.15))
+                if e2 <= s2:
+                    continue
+                t2 = rnd.choice([ty, ty, "DEL", "DUP", "INV", "BND"]) or "DEL"
+                alt = "<%s>" % (t2 if t2 != "CNV" else "CN2")
+                info = "SVTYPE=%s;END=%d" % (t2, e2)
+                if rnd.random() < 0.7:
+                    info += ";AF=%.4f" % rnd.random()
+                if rnd.random() < 0.5:
+                    info += ";POPMAX_AF=%.3f" % rnd.random()
+                sid = rnd.choice(["gnomAD-SV_%d" % rnd.randint(1, 99999), "."])
+                rows.append((s2, sid, "N", alt, info))
+        for pos, r, a in sites[:: 7]:
+            rows.append((pos, "small%d" % pos, r, a, "AF=0.%d" % rnd.randint(1, 9)))
+        for row in sorted(set(rows)):
+            fh.write("%s\t%d\t%s\t%s\t%s\t.\tPASS\t%s\n" % ((chrname,) + row))
+    bgzip_tabix(p, "-p", "vcf")
+
+# ------------------------------------------------------------------ GWAS
+# NHGRI-EBI GWAS Catalog associations, with the cases the parser treats
+# specially (risk alleles with '?', multi-SNP rows, beta units, ratios)
+cols = ["DATE ADDED TO CATALOG", "PUBMEDID", "FIRST AUTHOR", "DATE", "JOURNAL", "LINK", "STUDY",
+        "DISEASE/TRAIT", "INITIAL SAMPLE SIZE", "REPLICATION SAMPLE SIZE", "REGION", "CHR_ID", "CHR_POS",
+        "REPORTED GENE(S)", "MAPPED_GENE", "STRONGEST SNP-RISK ALLELE", "SNPS", "MERGED", "SNP_ID_CURRENT",
+        "CONTEXT", "RISK ALLELE FREQUENCY", "P-VALUE", "PVALUE_MLOG", "OR or BETA", "95% CI (TEXT)",
+        "MAPPED_TRAIT", "MAPPED_TRAIT_URI", "STUDY ACCESSION"]
+snv_sites = [x for x in sites if len(x[1]) == 1 and len(x[2]) == 1]
+gw = rnd.sample(snv_sites, 400)
+grows = []
+genes_txt = ["APP", "SOD1, RUNX1", "NR", "-", "DYRK1A \u2013 KCNJ6", "intergenic", "CBS?", "BACE2;\u00e9TS2"]
+ratios = [("1.25", "[1.1-1.4]"), ("0.85", "[0.80-0.90] unit decrease"), ("2", "[1.5-2.5]"),
+          ("0.00", ""), (".034", "[0.02-0.05] (\u00b5g/dL) increase"), ("", ""), ("1.5", "NR"), ("12.3.4", "z-score increase")]
+for i, (pos, r, a) in enumerate(sorted(gw)):
+    rs = "rs%d" % (100000 + i)
+    k = i % 10
+    allele = a if k != 3 else r
+    risk = "%s-%s" % (rs, allele)
+    snps, chrs, poss = rs, "21", str(pos)
+    if k == 4:
+        risk = "%s-?" % rs
+    if k == 5 and i + 1 < len(gw):
+        p2, r2, a2 = sorted(gw)[i + 1]
+        rs2 = "rs%d" % (900000 + i)
+        snps = "%s x %s" % (rs, rs2)
+        risk = "%s-%s; %s-%s" % (rs, allele, rs2, a2)
+        chrs, poss = "21;21", "%d;%d" % (pos, p2)
+    if k == 6:
+        risk = "%s-%s,rs%d-%s" % (rs, allele, 100000 + i + 1, "T")
+    trait = "Trait %d" % (i % 7) if k != 7 else ""
+    ratio, ci = ratios[i % len(ratios)]
+    uri = ["http://www.ebi.ac.uk/efo/EFO_000%d" % (i % 9), "http://www.ebi.ac.uk/efo/EFO_0001,http://purl.obolibrary.org/obo/MONDO_0004975", ""][i % 3]
+    row = ["2020-01-%02d" % (1 + i % 28), str(30000000 + i), "Author%d" % i, "2019-12-01", "Journal", "www.ncbi.nlm.nih.gov/pubmed/%d" % (30000000 + i),
+           "Study %d" % i, trait, "1000 cases", "NA", "21q22", chrs, poss, genes_txt[i % len(genes_txt)], "MAPPED",
+           risk, snps, "0", str(100000 + i), "intron_variant", "0.%d" % (i % 10), ["%dE-%d" % (1 + i % 9, 5 + i % 20), "", "0"][i % 7 % 3],
+           "6", ratio, ci, "trait", uri, "GCST%06d" % i]
+    if i % 11 == 0:
+        while row and row[-1] == "":
+            row.pop()
+        row = row[:-1]
+    grows.append("\t".join(row))
+p = os.path.join(out, "gwas_catalog.tsv")
+with open(p, "w", encoding="utf-8") as fh:
+    fh.write("\t".join(cols) + "\n")
+    for l in grows:
+        fh.write(l + "\n")
+subprocess.check_call("gzip -c %s > %s.gz" % (p, os.path.join(out, "gwas_catalog2.tsv")), shell=True)
+
+# GWAS summary statistics (harmonised) file
+p = os.path.join(out, "34012112-GCST90000123-EFO_0004340.h.tsv")
+with open(p, "w") as fh:
+    fh.write("hm_variant_id\thm_rsid\thm_chrom\thm_pos\thm_other_allele\thm_effect_allele\thm_beta\tp_value\tstandard_error\thm_odds_ratio\n")
+    for i, (pos, r, a) in enumerate(sorted(rnd.sample(snv_sites, 300))):
+        c, q = "21", str(pos)
+        if i % 17 == 0:
+            c = "NA"
+        if i % 19 == 0:
+            q = "NA"
+        eff = a if i % 5 else r
+        fh.write("21_%d_%s_%s\trs%d\t%s\t%s\t%s\t%s\t%.4f\t%s\t0.01\t%.3f\n" % (
+            pos, r, a, 500000 + i, c, q, r, eff, rnd.uniform(-1, 1), ["%.2e" % rnd.random(), "0"][i % 9 == 0], rnd.uniform(0.5, 2)))
+
+# -------------------------------------------------------------------- GO
+def go_terms(i):
+    t = ["GO:0005737:cytoplasm", "GO:0003677:DNA_binding", "GO:0006355:regulation_of_transcription-_DNA-templated",
+         "GO:0000001:", "GO:0016020:membrane:extra"]
+    return ",".join(t[j % len(t)] for j in range(i % 3 + 1 + (i % 2), i % 3 + 3 + (i % 2)))
+
+def go_gff(path, recs):
+    with open(path, "w") as fh:
+        fh.write("##gff-version 1.10\n")
+        for c, typ, st, en, strand, ident, terms in sorted(recs, key=lambda x: (x[0], x[2])):
+            fh.write("%s\tGO\t%s\t%d\t%d\t.\t%s\t.\tID=%s;Ontology_term=%s\n" % (c, typ, st, en, strand, ident, terms))
+    bgzip_tabix(path, "-p", "gff")
+
+gtr = [t for i, t in enumerate(all_trs) if i % 3 != 1]
+recs = [("21", "Transcript", st, en, "+", tid, go_terms(i)) for i, (tid, gid, st, en) in enumerate(gtr)]
+recs += [("21", "Transcript", st, en, "-", tid + "_other", go_terms(i + 1)) for i, (tid, gid, st, en) in enumerate(gtr[::7])]
+go_gff(os.path.join(out, "go_tr.gff"), recs)
+gg = [(g, v) for i, (g, v) in enumerate(sorted(genes.items())) if i % 4 != 2]
+go_gff(os.path.join(out, "go_gene.gff"), [("21", "Gene", st, en, "+", gid, go_terms(i)) for i, (gid, (n, st, en)) in enumerate(gg)])
+go_gff(os.path.join(out, "go_symbol.gff"), [("21", "Gene", st, en, "+", n, go_terms(i)) for i, (gid, (n, st, en)) in enumerate(gg) if n])
+os.makedirs(os.path.join(out, "go_dir"), exist_ok=True)
+for src, dst in (("go_tr", "GO.pm_homo_sapiens_115_GRCh38"), ("go_gene", "GO.pm_homo_sapiens_115_GRCh38_gene")):
+    for ext in (".gff.gz", ".gff.gz.tbi"):
+        subprocess.check_call(["cp", os.path.join(out, src + ext), os.path.join(out, "go_dir", dst + ext)])
+
+# ------------------------------------------------------------- SubsetVCF
+p = os.path.join(out, "subset.vcf")
+with open(p, "w") as fh:
+    fh.write("##fileformat=VCFv4.2\n")
+    fh.write('##INFO=<ID=AF,Number=A,Type=Float,Description="Allele frequency">\n')
+    fh.write('##INFO=<ID=AC,Number=A,Type=Integer,Description="Allele count">\n')
+    fh.write('##INFO=<ID=AF_popmax,Number=A,Type=Float,Description="Maximum allele frequency, any population">\n')
+    fh.write('##INFO=<ID=FLAGX,Number=0,Type=Flag,Description="A flag">\n')
+    fh.write('##INFO=<ID=SVTYPE,Number=1,Type=String,Description="SV type">\n')
+    fh.write("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
+    srows = []
+    for i, f in enumerate(inp):
+        if rnd.random() < 0.3:
+            continue
+        pos, ref, alts = int(f[1]), f[3], f[4].split(",")
+        if any(a.startswith("<") or "[" in a or "]" in a or a == "*" for a in alts):
+            continue
+        alts = list(alts)
+        if i % 5 == 0 and len(ref) == 1:
+            extra = [b for b in "ACGT" if b != ref and b not in alts]
+            if extra:
+                alts.append(extra[0])
+        if i % 13 == 0:
+            alts = alts[::-1]
+        n = len(alts)
+        info = ["AF=" + ",".join("%.3f" % rnd.random() for _ in range(n)), "AC=" + ",".join(str(rnd.randint(1, 99)) for _ in range(n))]
+        if i % 3 == 0:
+            info.append("AF_popmax=" + ",".join("%.3f" % rnd.random() for _ in range(n)))
+        if i % 4 == 0:
+            info.append("FLAGX")
+        filt = "PASS" if i % 7 else "LowQual"
+        srows.append((pos, "sub%d" % i if i % 6 else ".", ref, ",".join(alts), filt, ";".join(info)))
+    for f in sv[:40:4]:
+        srows.append((int(f[1]), "svx", f[3], f[4], "PASS", f[7]))
+    for pos, ident, ref, alt, filt, info in sorted(srows):
+        fh.write("21\t%d\t%s\t%s\t%s\t50\t%s\t%s\n" % (pos, ident, ref, alt, filt, info))
+bgzip_tabix(p, "-p", "vcf")
+
+# ------------------------------------------------------------ Phenotypes
+# a phenotype GVF as the plugin builds from the variation database
+prows = []
+srcs = ["dbSNP", "ClinVar", "OMIM", "COSMIC", "HGMD-PUBLIC", "Cancer Gene Census", "GWAS catalog"]
+for i, f in enumerate(inp):
+    if i % 3:
+        continue
+    pos, ref = int(f[1]), f[3]
+    end = pos + len(ref) - 1
+    ident = f[2] if i % 4 else "rs%d" % (700000 + i)
+    src = srcs[i % len(srcs)]
+    typ = ["Variation", "Variation", "QTL", "StructuralVariation", "Variation", "SupportingStructuralVariation"][i % 6]
+    ph = ["Disease %d (type, A)" % i, "Height+weight; %d" % i, "Trait %d" % i, "Pheno+%d+x" % i][i % 4]
+    attrs = ['id=%s' % ident, 'phenotype="%s"' % ph]
+    if i % 5 == 0:
+        attrs.append('clinvar_clin_sig="pathogenic"')
+        attrs.append('submitter_id="%d"' % i)
+        attrs.append('submitter_name="Lab %d"' % (i % 4))
+    if i % 7 == 0:
+        attrs.append('source="attr src"')
+        attrs.append('p_value="0.00%d"' % (i % 9 + 1))
+    if i % 11 == 0:
+        attrs.append('empty=')
+    prows.append(("21", src.replace(" ", "_"), typ, pos, end, "+" if i % 2 else "-", "; ".join(attrs)))
+for i, (gid, (n, st, en)) in enumerate(sorted(genes.items())):
+    if i % 3:
+        continue
+    attrs = ['id=%s' % gid, 'phenotype="Gene disease %d, %s"' % (i, n or "x")]
+    if i % 2:
+        attrs.append('external_id="MIM:%d"' % (100000 + i))
+    prows.append(("21", ["OMIM", "Orphanet", "DDG2P"][i % 3], "Gene", st, en, "+", "; ".join(attrs)))
+for f in sv[::9]:
+    info = dict(kv.split("=", 1) for kv in f[7].split(";") if "=" in kv)
+    if "END" in info:
+        prows.append(("21", "dbVar", "StructuralVariation", int(f[1]), int(info["END"]), "+", 'id=%s; phenotype="SV pheno %s"' % (f[2], f[2])))
+p = os.path.join(out, "phenotypes.gvf")
+with open(p, "w") as fh:
+    fh.write("##gvf-version 1.10\n")
+    for c, src, typ, st, en, strand, attrs in sorted(prows, key=lambda x: (x[0], x[3])):
+        fh.write("%s\t%s\t%s\t%d\t%d\t.\t%s\t.\t%s\n" % (c, src, typ, st, en, strand, attrs))
+bgzip_tabix(p, "-p", "gff")
+os.makedirs(os.path.join(out, "pheno_dir"), exist_ok=True)
+for ext in (".gvf.gz", ".gvf.gz.tbi"):
+    subprocess.check_call(["cp", p + ext[4:], os.path.join(out, "pheno_dir", "Phenotypes.pm_homo_sapiens_115_GRCh38" + ext)])
+
 print("plugin test data in", out)

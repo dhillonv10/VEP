@@ -120,6 +120,8 @@ def warnings(path):
     # Perl appends the source location to a die message without a newline
     perl_loc = re.compile(r" at \S+\.pm line \d+(, <\S+> line \d+)?\.$")
     c = Counter({perl_loc.sub("", k): v for k, v in c.items()})
+    # per-run directories (RUNDIR) differ between the two sides
+    c = Counter({re.sub(r"\b(truth|rs)/matrix/", "RUN/", k): v for k, v in c.items()})
     # Bio::EnsEMBL exception blocks: stack traces and dates are
     # install-specific, and VEP repeats a block once per distinct date
     for k in list(c):
