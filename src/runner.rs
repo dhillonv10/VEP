@@ -1,0 +1,1132 @@
+//! Port of Bio::EnsEMBL::VEP::Runner / BaseRunner / InputBuffer and the
+//! validation half of Parser: set up annotation sources, read and buffer
+//! input, annotate buffers in parallel, write output, warnings and stats.
+
+use crate::annotation::{self, ChromIndex};
+use crate::config::{mask_paths, Config};
+use crate::fasta::Genome;
+use crate::json::J;
+use crate::of::{self, ChromCtx, HeaderInfo, OutCfg, OutFmt, VfAnn};
+use crate::stats::{RunInfo, Stats};
+use crate::transcript::{TrSeqs, Transcript};
+use crate::variant::{trim_sequences, Vf};
+use crate::vcf::{self, Format, InputParser, Warn};
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+
+const MAX_NOT_ORDERED_VARIANTS: usize = 100;
+const MAX_NOT_ORDERED_VARIANTS_DISTANCE: i64 = 100;
+
+pub struct ChromData {
+    pub index: ChromIndex,
+    pub seqs: Vec<OnceLock<Arc<TrSeqs>>>,
+}
+
+/// One annotation source as reported in headers (custom_info).
+#[derive(Clone, Debug)]
+pub struct SourceInfo {
+    pub short_name: String,
+    pub file: String,
+    pub format: String,
+    pub typ: String,
+}
+
+/// BaseVEP::warning_msg: de-duplicated, written to the warnings file and STDERR.
+pub struct Warner {
+    path: Option<String>,
+    fh: Option<BufWriter<File>>,
+    seen: HashSet<String>,
+    quiet: bool,
+    pub skipped: Vec<(usize, String, String)>,
+}
+
+impl Warner {
+    fn new(cfg: &Config) -> Warner {
+        let path = match cfg.s("warning_file") {
+            Some(f) if f.eq_ignore_ascii_case("stderr") => None,
+            Some(f) => Some(f.to_string()),
+            None => Some(format!("{}_warnings.txt", cfg.s("output_file").unwrap_or("vep"))),
+        };
+        Warner { path, fh: None, seen: HashSet::new(), quiet: cfg.on("quiet"), skipped: vec![] }
+    }
+
+    pub fn warn(&mut self, text: &str) {
+        let mut t = text.to_string();
+        if !t.to_lowercase().starts_with("warn") {
+            t = format!("WARNING: {t}");
+        }
+        if !t.ends_with('\n') {
+            t.push('\n');
+        }
+        let key = {
+            let k = t.trim_end_matches('\n');
+            match k.rfind("line ") {
+                Some(i) if k[i + 5..].bytes().all(|b| b.is_ascii_digit()) && i + 5 < k.len() => k[..i].to_string(),
+                _ => t.clone(),
+            }
+        };
+        if !self.seen.insert(key) {
+            return;
+        }
+        match &self.path {
+            Some(p) => {
+                if self.fh.is_none() {
+                    if let Ok(f) = File::create(p) {
+                        self.fh = Some(BufWriter::new(f));
+                    }
+                }
+                if let Some(fh) = self.fh.as_mut() {
+                    let _ = fh.write_all(t.as_bytes());
+                }
+                if !self.quiet {
+                    eprint!("{t}");
+                }
+            }
+            None => eprint!("{t}"),
+        }
+    }
+
+    /// BaseVEP::skipped_variant_msg
+    pub fn skipped(&mut self, desc: &str, line_number: usize, line: Option<&str>) {
+        let mut msg = desc.to_string();
+        if let Some(l) = line {
+            let mut l = collapse(l);
+            if l.chars().count() > 50 {
+                l = format!("{}...", l.chars().take(46).collect::<String>());
+            }
+            msg = format!("({l}): {msg}");
+        }
+        let msg = format!("line {line_number} skipped {msg}");
+        self.warn(&format!("WARNING: {msg}"));
+        self.skipped.push((line_number, line.unwrap_or("").to_string(), desc.to_string()));
+    }
+
+    fn finish(&mut self) {
+        if let Some(fh) = self.fh.as_mut() {
+            let _ = fh.flush();
+        }
+    }
+}
+
+fn collapse(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    let mut ws = false;
+    for c in s.chars() {
+        if c.is_whitespace() {
+            if !ws {
+                o.push(' ');
+            }
+            ws = true;
+        } else {
+            o.push(c);
+            ws = false;
+        }
+    }
+    o
+}
+
+/// Utils::get_time: "YYYY-MM-DD HH:MM:SS" (UTC).
+pub fn get_time() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    // civil_from_days (Howard Hinnant)
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", y, m, d, rem / 3600, (rem % 3600) / 60, rem % 60)
+}
+
+/// One `--custom` specification (AnnotationSourceAdaptor::get_all_custom).
+#[derive(Clone, Debug, Default)]
+pub struct CustomSpec {
+    pub file: String,
+    pub short_name: String,
+    pub format: String,
+    pub typ: String,
+    pub coords: bool,
+    pub fields: Vec<String>,
+    pub overlap_cutoff: f64,
+    pub reciprocal: bool,
+    pub distance: Option<i64>,
+    pub same_type: bool,
+    pub num_records: String,
+    pub summary_stats: Vec<String>,
+    pub gff_type: String,
+}
+
+pub fn parse_custom(s: &str) -> Result<CustomSpec, String> {
+    const VALID: &[&str] = &[
+        "file", "format", "short_name", "fields", "type", "overlap_cutoff", "reciprocal", "distance", "coords", "same_type",
+        "num_records", "summary_stats", "gff_type",
+    ];
+    let mut h: HashMap<String, String> = HashMap::new();
+    let mut fields: Vec<String> = vec![];
+    if s.contains('=') {
+        let mut invalid = vec![];
+        for p in s.split(',') {
+            let mut kv = p.splitn(3, '=');
+            let (k, v) = (kv.next(), kv.next());
+            match (k, v) {
+                (Some(k), Some(v)) => {
+                    if !VALID.contains(&k) {
+                        invalid.push(k.to_string());
+                    }
+                    h.insert(k.to_string(), v.to_string());
+                }
+                _ => return Err(format!("ERROR: Failed to parse parameter {p}; Please add <VALUE_OF_PARAMETER>={p}")),
+            }
+        }
+        if !invalid.is_empty() {
+            return Err(format!(
+                "ERROR: The following options are not supported for custom annotations: {}\nLINE: --custom {s}",
+                invalid.join(", ")
+            ));
+        }
+    } else {
+        let parts: Vec<&str> = s.split(',').collect();
+        for (i, k) in ["file", "short_name", "format", "type", "coords"].iter().enumerate() {
+            if let Some(v) = parts.get(i) {
+                h.insert(k.to_string(), v.to_string());
+            }
+        }
+        fields = parts.iter().skip(5).map(|x| x.to_string()).collect();
+    }
+    let file = h.get("file").cloned().ok_or_else(|| format!("ERROR: No file was added for custom annotation source.\nLINE: --custom {s}"))?;
+    let format = h.get("format").cloned().ok_or_else(|| format!("ERROR: No format specified for custom annotation source.\nLINE: --custom {s}"))?;
+    let truthy = |k: &str| h.get(k).is_some_and(|v| !v.is_empty() && v != "0");
+    let mut spec = CustomSpec {
+        short_name: h.get("short_name").cloned().filter(|x| !x.is_empty()).unwrap_or_else(|| {
+            Path::new(&file).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or(file.clone())
+        }),
+        file,
+        format: format.to_lowercase(),
+        typ: h.get("type").cloned().filter(|x| !x.is_empty()).unwrap_or_else(|| "overlap".into()),
+        coords: truthy("coords"),
+        fields: vec![],
+        overlap_cutoff: h.get("overlap_cutoff").and_then(|x| x.parse().ok()).unwrap_or(0.0),
+        reciprocal: truthy("reciprocal"),
+        distance: h.get("distance").and_then(|x| x.parse().ok()),
+        same_type: truthy("same_type"),
+        num_records: match h.get("num_records").map(|s| s.as_str()) {
+            None => "50".into(),
+            Some("all") => "inf".into(),
+            Some(x) => x.into(),
+        },
+        summary_stats: vec![],
+        gff_type: h.get("gff_type").cloned().unwrap_or_else(|| "transcript".into()),
+    };
+    if let Some(f) = h.get("fields").filter(|f| !f.is_empty()) {
+        spec.fields = f.split('%').map(String::from).collect();
+    }
+    if !fields.is_empty() {
+        spec.fields = fields;
+    }
+    if let Some(ss) = h.get("summary_stats").filter(|x| x.as_str() != "none" && !x.is_empty()) {
+        let stats: Vec<String> = ss.split('%').map(String::from).collect();
+        let bad: Vec<&String> = stats.iter().filter(|k| !["min", "max", "mean", "count", "sum"].contains(&k.as_str())).collect();
+        if !bad.is_empty() {
+            return Err(format!(
+                "ERROR: The following summary statistics for custom annotations are not supported: {}. Available options are: min, max, mean, count, sum.\nLINE: --custom {s}",
+                bad.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+            ));
+        }
+        spec.summary_stats = stats;
+    }
+    Ok(spec)
+}
+
+fn open_maybe_gz(p: &str) -> Result<Box<dyn BufRead>, String> {
+    if p == "-" || p.eq_ignore_ascii_case("STDIN") {
+        return Ok(Box::new(BufReader::new(std::io::stdin())));
+    }
+    if !Path::new(p).exists() {
+        return Err(format!("ERROR: File \"{p}\" does not exist"));
+    }
+    let mut f = File::open(p).map_err(|e| format!("ERROR: Could not open {p}: {e}"))?;
+    let mut m = [0u8; 2];
+    let n = f.read(&mut m).map_err(|e| e.to_string())?;
+    let f = File::open(p).map_err(|e| e.to_string())?;
+    if n == 2 && m == [0x1f, 0x8b] {
+        Ok(Box::new(BufReader::with_capacity(1 << 20, flate2::read::MultiGzDecoder::new(f))))
+    } else {
+        Ok(Box::new(BufReader::with_capacity(1 << 20, f)))
+    }
+}
+
+/// Parser::detect_format: (format, delimiter) from the first data line.
+pub fn detect_format(lines: &[String]) -> Option<(Format, String)> {
+    for l in lines {
+        if l.starts_with('#') {
+            continue;
+        }
+        let l = l.trim_end_matches(['\r', '\n']);
+        let mut delim = "\t".to_string();
+        if !l.contains('\t') {
+            if l.contains("  ") {
+                delim = " +".into();
+            } else if l.contains(' ') {
+                delim = " ".into();
+            }
+        }
+        let data = vcf::split_line(l, &delim);
+        if data.is_empty() {
+            continue;
+        }
+        return vcf::check_format(&data).map(|f| (f, delim));
+    }
+    None
+}
+
+/// Expand `--chr 1-5,X` (Config.pm).
+fn expand_chr_list(list: &[String]) -> Vec<String> {
+    let mut out = vec![];
+    for c in list {
+        if let Some((a, b)) = c.split_once('-') {
+            if let (Ok(x), Ok(y)) = (a.parse::<i64>(), b.parse::<i64>()) {
+                for i in x..=y {
+                    out.push(i.to_string());
+                }
+                continue;
+            }
+        }
+        out.push(c.clone());
+    }
+    out
+}
+
+pub struct Runner {
+    cfg: Config,
+    oc: OutCfg,
+    chroms: HashMap<String, ChromData>,
+    valid_chroms: HashSet<String>,
+    synonyms: HashMap<String, HashSet<String>>,
+    genome: Option<Genome>,
+    sources: Vec<SourceInfo>,
+    pub warner: Warner,
+    stats: Stats,
+    threads: usize,
+    chr_filter: Vec<String>,
+    max_sv_size: i64,
+    cur_seq: Option<(String, Arc<Vec<u8>>)>,
+}
+
+impl Runner {
+    pub fn new(mut cfg: Config) -> Result<Runner, String> {
+        let init_warnings = cfg.runner_init();
+        let mut warner = Warner::new(&cfg);
+        for w in init_warnings {
+            warner.warn(&w);
+        }
+        if cfg.on("database") {
+            return Err("ERROR: --database (live Ensembl MySQL) is not available in this build yet; use --gff/--gtf with --fasta".into());
+        }
+        if cfg.on("cache") {
+            return Err("ERROR: the VEP cache reader is not available in this build yet; use --gff/--gtf with --fasta".into());
+        }
+        let compat = cfg.on("gff_vep_compat");
+        // annotation sources
+        let mut sources = Vec::new();
+        let mut all_trs: Vec<Transcript> = Vec::new();
+        let mut valid_chroms = HashSet::new();
+        for c in cfg.list("custom") {
+            let spec = parse_custom(&c)?;
+            if cfg.on("no_remote") && (spec.file.starts_with("http://") || spec.file.starts_with("ftp://")) {
+                return Err("ERROR: Access to remote data files disabled".into());
+            }
+            match spec.format.as_str() {
+                "gff" | "gtf" => {
+                    let t0 = std::time::Instant::now();
+                    let (trs, st) = annotation::load(Path::new(&spec.file), compat)?;
+                    if compat {
+                        let mut types: Vec<&String> = st.skipped_types.keys().collect();
+                        types.sort();
+                        for t in types {
+                            warner.warn(&format!(
+                                "Ignoring '{}' feature_type from {} GFF/GTF file. This feature_type is not supported in VEP.",
+                                t, spec.short_name
+                            ));
+                        }
+                    }
+                    if cfg.on("verbose") {
+                        eprintln!("Loaded {} transcripts from {} in {:.1}s", st.transcripts, spec.file, t0.elapsed().as_secs_f64());
+                    }
+                    valid_chroms.extend(st.seqnames.iter().cloned());
+                    all_trs.extend(trs);
+                    sources.push(SourceInfo { short_name: spec.short_name.clone(), file: spec.file.clone(), format: spec.format.clone(), typ: spec.typ.clone() });
+                }
+                "vcf" | "bed" | "bigwig" | "bw" | "gff3" => {
+                    return Err(format!(
+                        "ERROR: --custom format '{}' is not available in this build yet (only gff/gtf annotation sources)",
+                        spec.format
+                    ));
+                }
+                f => return Err(format!("ERROR: Unknown or unsupported format {f}")),
+            }
+        }
+        if cfg.on("custom") && cfg.s("fasta").is_none() && !cfg.on("cache") && !cfg.on("database") {
+            return Err("ERROR: Cannot use GFF/GTF annotation without a FASTA file (see --fasta)".into());
+        }
+        let mut by_chrom: HashMap<String, Vec<Transcript>> = HashMap::new();
+        for t in all_trs {
+            by_chrom.entry(t.chrom.clone()).or_default().push(t);
+        }
+        let chroms = by_chrom
+            .into_iter()
+            .map(|(k, v)| {
+                let index = ChromIndex::new(v);
+                let n = index.transcripts.len();
+                (k, ChromData { index, seqs: (0..n).map(|_| OnceLock::new()).collect() })
+            })
+            .collect();
+        let genome = match cfg.s("fasta") {
+            Some(f) => Some(Genome::open(Path::new(f))?),
+            None => None,
+        };
+        // offline checks (Runner::post_setup_checks)
+        if cfg.on("offline") && genome.is_none() {
+            if cfg.on("hgvs") || cfg.on("hgvsc") || cfg.on("hgvsp") || cfg.on("hgvsg") {
+                return Err("ERROR: Cannot generate HGVS coordinates (--hgvs and --hgvsg) in offline mode without a FASTA file (see --fasta)".into());
+            }
+            if cfg.on("check_ref") {
+                return Err("ERROR: Cannot check reference sequences (--check_ref) without a FASTA file (see --fasta)".into());
+            }
+            if cfg.on("lookup_ref") {
+                return Err("ERROR: Cannot look up reference sequences (--lookup_ref) without a FASTA file (see --fasta)".into());
+            }
+        }
+        if cfg.on("lrg") && cfg.on("offline") {
+            return Err("ERROR: Cannot map to LRGs in offline mode".into());
+        }
+        let synonyms = match cfg.s("synonyms") {
+            Some(f) => read_synonyms(f)?,
+            None => HashMap::new(),
+        };
+        let custom_headers: Vec<(String, String)> = {
+            let mut h: Vec<(String, String)> = Vec::new();
+            for s in &sources {
+                let masked = if s.file.contains('/') {
+                    format!("[PATH]/{}", Path::new(&s.file).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default())
+                } else {
+                    s.file.clone()
+                };
+                match h.iter_mut().find(|(n, _)| *n == s.short_name) {
+                    Some((_, d)) => {
+                        d.push(',');
+                        d.push_str(&masked);
+                    }
+                    None => h.push((s.short_name.clone(), masked)),
+                }
+            }
+            h
+        };
+        let threads = cfg
+            .int("fork")
+            .or(cfg.int("threads"))
+            .map(|x| x.max(1) as usize)
+            .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
+        let oc = OutCfg::new(&cfg, custom_headers, false);
+        let chr_filter = expand_chr_list(&cfg.list("chr"));
+        let max_sv_size = cfg.int("max_sv_size").unwrap_or(10_000_000);
+        Ok(Runner {
+            cfg,
+            oc,
+            chroms,
+            valid_chroms,
+            synonyms,
+            genome,
+            sources,
+            warner,
+            stats: Stats::default(),
+            threads,
+            chr_filter,
+            max_sv_size,
+            cur_seq: None,
+        })
+    }
+
+    fn have_chr(&self, vf: &mut Vf) -> bool {
+        let c = vf.chr.clone();
+        if self.valid_chroms.contains(&c) {
+            return true;
+        }
+        for v in &self.valid_chroms {
+            if self.synonyms.get(v).is_some_and(|s| s.contains(&c)) {
+                return true;
+            }
+        }
+        let tmp = c.strip_prefix("chr").or_else(|| c.strip_prefix("CHR")).or_else(|| c.strip_prefix("Chr")).unwrap_or(&c);
+        if self.valid_chroms.contains(&format!("chr{c}")) || self.valid_chroms.contains(tmp) {
+            return true;
+        }
+        if c == "M" && self.valid_chroms.contains("MT") {
+            vf.chr = "MT".into();
+            return true;
+        }
+        false
+    }
+
+    /// The annotation index name for a VF chromosome.
+    fn chrom_key(&self, chr: &str) -> Option<String> {
+        if self.chroms.contains_key(chr) {
+            return Some(chr.to_string());
+        }
+        let mut cands: Vec<String> = vec![];
+        if let Some(s) = self.synonyms.get(chr) {
+            cands.extend(s.iter().cloned());
+        }
+        match chr {
+            "MT" => cands.extend(["chrM".into(), "M".into(), "chrMT".into()]),
+            "chrM" | "M" => cands.extend(["MT".into(), "chrMT".into()]),
+            _ => {
+                if let Some(s) = chr.strip_prefix("chr") {
+                    cands.push(s.to_string());
+                } else {
+                    cands.push(format!("chr{chr}"));
+                }
+            }
+        }
+        cands.into_iter().find(|c| self.chroms.contains_key(c))
+    }
+
+    fn chrom_seq(&mut self, chr: &str) -> Option<Arc<Vec<u8>>> {
+        if let Some((n, s)) = &self.cur_seq {
+            if n == chr {
+                return Some(s.clone());
+            }
+        }
+        let g = self.genome.as_mut()?;
+        let mut s = g.chrom(chr);
+        if s.is_none() {
+            if let Some(syns) = self.synonyms.get(chr) {
+                for alt in syns {
+                    s = g.chrom(alt);
+                    if s.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(s) = &s {
+            self.cur_seq = Some((chr.to_string(), s.clone()));
+        }
+        s
+    }
+
+    /// Parser::validate_vf
+    fn validate_vf(&mut self, vf: &mut Vf, raw_line: &str) -> bool {
+        if vf.variation_name.as_deref().map(|s| s.is_empty()).unwrap_or(true) {
+            vf.variation_name = Some(vf.default_name());
+        }
+        if !self.chr_filter.is_empty() && !self.chr_filter.contains(&vf.chr) {
+            return false;
+        }
+        let ln = vf.line_number;
+        if vf.start == i64::MIN || vf.end == i64::MIN {
+            let f: Vec<&str> = raw_line.split('\t').collect();
+            let msg = format!("Invalid start '{}' or end '{}' coordinate", f.get(1).unwrap_or(&""), f.get(2).unwrap_or(&""));
+            self.warner.skipped(&msg, ln, Some(raw_line));
+            return false;
+        }
+        if vf.start > vf.end + 1 {
+            self.warner.skipped(&format!("start > end+1 : (START={}, END={})", vf.start, vf.end), ln, Some(raw_line));
+            return false;
+        }
+        let len = vf.end - vf.start;
+        if len > self.max_sv_size {
+            self.warner.skipped(&format!("variant size ({len}) is bigger than --max_sv_size ({})", self.max_sv_size), ln, Some(raw_line));
+            vf.vep_skip = true;
+        }
+        if !self.have_chr(vf) {
+            self.warner.skipped(
+                &format!(
+                    "Chromosome {} not found in annotation sources or synonyms; chromosome {} does not overlap any features",
+                    vf.chr, vf.chr
+                ),
+                ln,
+                Some(raw_line),
+            );
+            return false;
+        }
+        if vf.is_sv() {
+            return true;
+        }
+        vf.allele_string = vf.allele_string.to_uppercase();
+        if !vf.allele_string.bytes().any(|b| b"ACGTN-".contains(&b)) {
+            self.warner.skipped(&format!("Invalid allele string {} or possible parsing error", vf.allele_string), ln, Some(raw_line));
+            return false;
+        }
+        if vf.allele_string.starts_with("-/") && vf.start != vf.end + 1 {
+            let name = vf.variation_name.as_ref().map(|n| format!("for variant ({n}) ")).unwrap_or_default();
+            self.warner.skipped(
+                &format!(
+                    "Alleles look like an insertion ({}) but coordinates are not start = end + 1 (START={}, END={}) {name}",
+                    vf.allele_string, vf.start, vf.end
+                ),
+                ln,
+                Some(raw_line),
+            );
+            return false;
+        }
+        let alleles: Vec<String> = vf.allele_string.split('/').map(|a| a.replace('-', "")).collect();
+        let ref_allele = alleles[0].clone();
+        let alts: Vec<String> = alleles[1..].to_vec();
+        if ref_allele.bytes().all(|b| b"ACGT".contains(&b)) && (vf.end - vf.start) + 1 != ref_allele.len() as i64 {
+            self.warner.skipped(
+                &format!(
+                    "Length of reference allele ({} length {}) does not match coordinates {}-{}",
+                    ref_allele,
+                    ref_allele.len(),
+                    vf.start,
+                    vf.end
+                ),
+                ln,
+                Some(raw_line),
+            );
+            return false;
+        }
+        if self.cfg.on("check_ref") {
+            let ok = if ref_allele.is_empty() {
+                true
+            } else {
+                match self.chrom_seq(&vf.chr.clone()) {
+                    Some(s) => {
+                        let r = crate::fasta::subseq(&s, vf.start, vf.end);
+                        let r = if vf.strand < 0 { crate::seq::revcomp(&r) } else { r };
+                        r.eq_ignore_ascii_case(&ref_allele)
+                    }
+                    None => {
+                        self.warner.skipped(
+                            &format!("Could not fetch sub-slice from {}:{}-{}({})", vf.chr, vf.start, vf.end, vf.strand),
+                            ln,
+                            Some(raw_line),
+                        );
+                        false
+                    }
+                }
+            };
+            if !ok {
+                vf.check_ref_failed = true;
+                self.warner.skipped(
+                    &format!("Specified reference allele {ref_allele} does not match Ensembl reference allele"),
+                    ln,
+                    Some(raw_line),
+                );
+                return false;
+            }
+        } else if self.cfg.on("lookup_ref") {
+            let r = if ref_allele.is_empty() {
+                Some(String::new())
+            } else {
+                self.chrom_seq(&vf.chr.clone()).map(|s| {
+                    let r = crate::fasta::subseq(&s, vf.start, vf.end);
+                    if vf.strand < 0 { crate::seq::revcomp(&r) } else { r }
+                })
+            };
+            match r {
+                Some(r) => {
+                    let mut all = vec![r];
+                    all.extend(alts);
+                    vf.allele_string = all.iter().map(|a| if a.is_empty() { "-".to_string() } else { a.clone() }).collect::<Vec<_>>().join("/");
+                }
+                None => {
+                    self.warner.skipped(
+                        &format!("Could not fetch reference allele for {}:{}-{}({})", vf.chr, vf.start, vf.end, vf.strand),
+                        ln,
+                        Some(raw_line),
+                    );
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    pub fn run(mut self) -> Result<(), String> {
+        let start_time = get_time();
+        let t0 = std::time::Instant::now();
+        let input_file = self.cfg.s("input_file").map(|s| s.to_string());
+        let input_data = self.cfg.s("input_data").map(|s| s.to_string());
+        let mut reader: Box<dyn BufRead> = match (&input_data, &input_file) {
+            (Some(d), _) => Box::new(std::io::Cursor::new(d.clone().into_bytes())),
+            (None, Some(f)) => open_maybe_gz(f)?,
+            (None, None) => Box::new(BufReader::new(std::io::stdin())),
+        };
+        // peek lines for format detection
+        let mut pending: std::collections::VecDeque<String> = Default::default();
+        let mut fmt_name = self.cfg.str_or("format", "guess").to_lowercase();
+        let mut delimiter = self.cfg.s("delimiter").map(|s| s.to_string());
+        if ["guess", "detect", "auto"].contains(&fmt_name.as_str()) {
+            if input_file.as_deref().is_some_and(|f| f == "-" || f.eq_ignore_ascii_case("stdin")) && input_data.is_none() {
+                return Err("Cannot detect format from STDIN - specify format with --format [format]".into());
+            }
+            let mut buf = String::new();
+            loop {
+                buf.clear();
+                let n = reader.read_line(&mut buf).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                let l = buf.trim_end_matches(['\n']).to_string();
+                let is_data = !l.starts_with('#');
+                pending.push_back(l);
+                if is_data {
+                    break;
+                }
+            }
+            let (f, d) = detect_format(&pending.iter().cloned().collect::<Vec<_>>()).ok_or("ERROR: Can't detect input format")?;
+            fmt_name = f.name().to_string();
+            if delimiter.is_none() {
+                delimiter = Some(d);
+            }
+            self.cfg.set("format", &fmt_name);
+        }
+        let format = Format::from_name(&fmt_name).ok_or_else(|| format!("ERROR: Unknown or unsupported input format '{fmt_name}'"))?;
+        let delim = delimiter.unwrap_or_else(|| "\t".into());
+        self.cfg.set("delimiter", &delim);
+        let mut parser = InputParser::new(&self.cfg, format, &delim);
+        self.oc = OutCfg::new(&self.cfg, self.oc.custom_headers.clone(), format == Format::Vcf);
+
+        // output
+        let out_name = self.cfg.str_or("output_file", "variant_effect_output.txt").to_string();
+        let to_stdout = out_name.eq_ignore_ascii_case("stdout");
+        if !to_stdout && Path::new(&out_name).exists() && !self.cfg.on("force_overwrite") {
+            return Err(format!(
+                "ERROR: Output file {out_name} already exists. Specify a different output file with --output_file or overwrite existing file with --force_overwrite"
+            ));
+        }
+        let raw_out: Box<dyn Write> = if to_stdout {
+            Box::new(std::io::stdout())
+        } else {
+            Box::new(File::create(&out_name).map_err(|e| format!("ERROR: Could not write to output file {out_name}: {e}"))?)
+        };
+        let mut out: Box<dyn Write> = match self.cfg.s("compress_output") {
+            Some("gzip") | Some("bgzip") => Box::new(BufWriter::with_capacity(
+                1 << 20,
+                flate2::write::GzEncoder::new(raw_out, flate2::Compression::default()),
+            )),
+            Some(c) => return Err(format!("ERROR: {c} not found in path")),
+            None => Box::new(BufWriter::with_capacity(1 << 20, raw_out)),
+        };
+        let stats_on = !self.cfg.on("no_stats");
+        let mut header_done = false;
+        let info_time = start_time.clone();
+        let full_command = self.cfg.full_command.clone();
+
+        let buffer_size = self.cfg.int("buffer_size").unwrap_or(5000).max(1) as usize;
+        let check_order = !self.cfg.on("no_check_variants_order") && !format.unsortable();
+        let mut buffer: Vec<Vf> = Vec::new();
+        let mut prev_chr: Option<String> = None;
+        let mut prev_start = 0i64;
+        let mut not_ordered = 0usize;
+        let mut empty_run = 0usize;
+        let mut line = String::new();
+        let mut w = Warn { msgs: vec![], skipped: vec![] };
+        loop {
+            let l = if let Some(l) = pending.pop_front() {
+                Some(l)
+            } else {
+                line.clear();
+                let n = reader.read_line(&mut line).map_err(|e| e.to_string())?;
+                if n == 0 { None } else { Some(line.trim_end_matches('\n').to_string()) }
+            };
+            let Some(l) = l else { break };
+            let l = l.trim_end_matches('\r').to_string();
+            if l.starts_with('#') {
+                parser.header_line(&l);
+                continue;
+            }
+            if !l.bytes().any(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                empty_run += 1;
+                parser.line_number += 1;
+                continue;
+            }
+            if empty_run > 0 {
+                let ln = parser.line_number;
+                self.warner.warn(&format!(
+                    "Skipped {} empty line{} from line {}",
+                    empty_run,
+                    if empty_run > 1 { "s" } else { "" },
+                    ln - empty_run + 1
+                ));
+                empty_run = 0;
+            }
+            let vfs = match parser.parse(&l, &mut w) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+            for m in w.msgs.drain(..) {
+                self.warner.warn(&m);
+            }
+            for (ln, line, desc) in w.skipped.drain(..) {
+                self.warner.skipped(&desc, ln, Some(&line));
+            }
+            for mut vf in vfs {
+                let ok = self.validate_vf(&mut vf, &l);
+                if !ok && !self.cfg.on("dont_skip") {
+                    continue;
+                }
+                if !header_done {
+                    self.write_header(&mut out, &parser, &info_time, &full_command)?;
+                    header_done = true;
+                }
+                if check_order && not_ordered > MAX_NOT_ORDERED_VARIANTS {
+                    return Err("Exiting the program. The input file appears to be unsorted. Please sort by chromosome and by location and re-submit.".into());
+                }
+                let chr_changed = prev_chr.as_ref().is_some_and(|p| *p != vf.chr);
+                if chr_changed || buffer.len() >= buffer_size {
+                    let b = std::mem::take(&mut buffer);
+                    self.process_buffer(b, &mut out)?;
+                    if chr_changed {
+                        prev_start = 0;
+                    }
+                }
+                if check_order {
+                    let with_range = (prev_start - MAX_NOT_ORDERED_VARIANTS_DISTANCE).max(1);
+                    let with_range = if prev_start - MAX_NOT_ORDERED_VARIANTS_DISTANCE < 0 { 1 } else { with_range };
+                    if with_range > vf.start {
+                        not_ordered += 1;
+                    }
+                }
+                prev_start = vf.start;
+                prev_chr = Some(vf.chr.clone());
+                buffer.push(vf);
+            }
+        }
+        if check_order && not_ordered > MAX_NOT_ORDERED_VARIANTS {
+            return Err("Exiting the program. The input file appears to be unsorted. Please sort by chromosome and by location and re-submit.".into());
+        }
+        if !header_done {
+            self.write_header(&mut out, &parser, &info_time, &full_command)?;
+        }
+        if !buffer.is_empty() {
+            let b = std::mem::take(&mut buffer);
+            self.process_buffer(b, &mut out)?;
+        }
+        out.flush().map_err(|e| e.to_string())?;
+        drop(out);
+        if stats_on {
+            let end_time = get_time();
+            let info = RunInfo {
+                species: self.cfg.str_or("species", "homo_sapiens").to_string(),
+                command_opts: self.cfg.raw_opts.clone(),
+                start_time,
+                end_time,
+                run_time: t0.elapsed().as_secs(),
+                input: input_file.clone().unwrap_or_default(),
+                output: out_name.clone(),
+                sources: self.sources.iter().map(|s| format!("Custom: {} ({})", s.file, s.typ)).collect(),
+                lines_read: parser.line_number as u64,
+                chr_lengths: self.genome.as_ref().map(|g| g.lengths()).unwrap_or_default(),
+                sift: self.cfg.on("sift"),
+                polyphen: self.cfg.on("polyphen"),
+                regulatory: self.cfg.on("regulatory"),
+                version_data: vec![],
+            };
+            let root = self.cfg.s("stats_file").map(|s| s.to_string()).unwrap_or_else(|| format!("{out_name}_summary"));
+            for (typ, on) in [("txt", self.cfg.on("stats_text")), ("html", self.cfg.on("stats_html"))] {
+                if !on {
+                    continue;
+                }
+                let name = stats_file_name(&root, typ);
+                if Path::new(&name).exists() && !self.cfg.on("force_overwrite") {
+                    return Err(format!(
+                        "ERROR: Stats file {name} already exists. Specify a different output file with --stats_file, overwrite existing file with --force_overwrite or disable stats with --no_stats"
+                    ));
+                }
+                let body = if typ == "txt" { self.stats.dump_text(&info) } else { self.stats.dump_html(&info) };
+                std::fs::write(&name, body).map_err(|e| format!("ERROR: Could not write to stats file {name}: {e}"))?;
+            }
+        }
+        if let Some(f) = self.cfg.s("skipped_variants_file") {
+            let mut s = String::new();
+            for (ln, line, desc) in &self.warner.skipped {
+                s.push_str(&format!("{ln}\t{line}\t{desc}\n"));
+            }
+            std::fs::write(f, s).map_err(|e| e.to_string())?;
+        }
+        self.warner.finish();
+        Ok(())
+    }
+
+    fn write_header(&self, out: &mut Box<dyn Write>, parser: &InputParser, time: &str, cmd: &str) -> Result<(), String> {
+        let info = HeaderInfo { time: time.to_string(), full_command: cmd.to_string(), input_headers: parser.headers.clone(), version_data: vec![] };
+        let lines = match self.oc.fmt {
+            OutFmt::Json => vec![],
+            OutFmt::Vcf => of::vcf_headers(&self.oc, &info),
+            _ => of::tab_headers(&self.oc, &info),
+        };
+        for l in lines {
+            out.write_all(l.as_bytes()).map_err(|e| e.to_string())?;
+            out.write_all(b"\n").map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// InputBuffer::split_variants (--minimal)
+    fn split_variants(&self, vfs: Vec<Vf>) -> (Vec<Vf>, bool) {
+        let n0 = vfs.len();
+        let mut out: Vec<Vf> = Vec::with_capacity(n0);
+        for vf in vfs {
+            let parts: Vec<&str> = vf.allele_string.split('/').collect();
+            if vf.is_sv() || parts.len() < 3 || parts.iter().any(|p| p.is_empty()) {
+                out.push(vf);
+                continue;
+            }
+            let orig_ref = parts[0].to_string();
+            let mut tmp: Vec<Vf> = Vec::new();
+            let mut changed = 0;
+            let mut base = 1;
+            let first_idx = out.len();
+            for alt in &parts[1..] {
+                let (r, a, s, e, c) = trim_sequences(&orig_ref, alt, vf.start, vf.end, true);
+                if c {
+                    changed += 1;
+                }
+                let mut nv = vf.clone();
+                nv.allele_string = format!("{r}/{a}");
+                nv.start = s;
+                nv.end = e;
+                if tmp.is_empty() {
+                    nv.original_allele_string = Some(vf.allele_string.clone());
+                    nv.original_start = Some(vf.start);
+                    nv.original_end = Some(vf.end);
+                    nv.minimised = true;
+                    nv.first = true;
+                } else {
+                    nv.merge_with = Some(first_idx);
+                    nv.base_allele_number = base;
+                    base += 1;
+                }
+                tmp.push(nv);
+            }
+            if changed > 0 {
+                out.extend(tmp);
+            } else {
+                out.push(vf);
+            }
+        }
+        let rejoin = out.len() != n0;
+        (out, rejoin)
+    }
+
+    fn process_buffer(&mut self, vfs: Vec<Vf>, out: &mut Box<dyn Write>) -> Result<(), String> {
+        let (mut vfs, rejoin) = if self.oc.minimal { self.split_variants(vfs) } else { (vfs, false) };
+        let chr = vfs[0].chr.clone();
+        let key = self.chrom_key(&chr);
+        let seq = self.chrom_seq(&chr);
+        let empty: Vec<u8> = vec![];
+        let seq_ref: &[u8] = seq.as_deref().map(|s| s.as_slice()).unwrap_or(&empty);
+        let cd = key.as_ref().and_then(|k| self.chroms.get(k));
+        let ctx = cd.map(|cd| ChromCtx { index: &cd.index, seqs: &cd.seqs, seq: seq_ref, vep_compat: self.oc.vep_compat });
+        let oc = &self.oc;
+        let threads = self.threads;
+        // annotate
+        let mut anns: Vec<VfAnn> = par_map(&vfs, threads, |_, vf| {
+            if vf.vep_skip {
+                VfAnn::default()
+            } else {
+                of::annotate_vf(vf, ctx.as_ref(), oc)
+            }
+        });
+        // vep_skip variants get no overlaps, so they are intergenic
+        for (vf, a) in vfs.iter().zip(anns.iter_mut()) {
+            if vf.vep_skip && a.tvs.is_empty() && a.intergenic.is_none() {
+                *a = of::annotate_vf(vf, None, oc);
+            }
+        }
+        // rejoin split multi-allelic variants
+        if rejoin {
+            let mut keep_v: Vec<Vf> = Vec::new();
+            let mut keep_a: Vec<VfAnn> = Vec::new();
+            let mut map: HashMap<usize, usize> = HashMap::new();
+            for (i, (mut vf, a)) in vfs.into_iter().zip(anns.into_iter()).enumerate() {
+                if vf.first {
+                    vf.allele_string = vf.original_allele_string.clone().unwrap_or(vf.allele_string);
+                    vf.start = vf.original_start.unwrap_or(vf.start);
+                    vf.end = vf.original_end.unwrap_or(vf.end);
+                    map.insert(i, keep_v.len());
+                    keep_v.push(vf);
+                    keep_a.push(a);
+                } else if let Some(fi) = vf.merge_with {
+                    let ti = map[&fi];
+                    of::rejoin(&mut keep_a[ti], a, &vf.allele_string);
+                } else {
+                    keep_v.push(vf);
+                    keep_a.push(a);
+                }
+            }
+            vfs = keep_v;
+            anns = keep_a;
+        }
+        // output
+        let items: Vec<(usize, &Vf)> = vfs.iter().enumerate().collect();
+        let stats_on = !self.cfg.on("no_stats");
+        let results: Vec<(String, Option<Stats>, Vec<String>)> = par_chunks(&items, threads, |chunk| {
+            let mut st = if stats_on { Some(Stats::default()) } else { None };
+            let mut warn = Vec::new();
+            let mut s = String::new();
+            for &(i, vf) in chunk {
+                let va = &anns[i];
+                render_vf(vf, va, oc, ctx.as_ref(), st.as_mut(), &mut warn, &mut s);
+            }
+            (s, st, warn)
+        });
+        for (s, st, warn) in results {
+            out.write_all(s.as_bytes()).map_err(|e| e.to_string())?;
+            if let Some(st) = st {
+                self.stats.merge(st);
+            }
+            for w in warn {
+                self.warner.warn(&w);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The most severe SO term over all alternate alleles of all overlaps.
+fn display_consequence(va: &VfAnn) -> String {
+    let mut best: Option<crate::effects::Csq> = None;
+    for vfo in va.tvs.iter().chain(va.intergenic.iter()) {
+        for a in vfo.alleles.iter().filter(|a| !a.is_reference) {
+            for c in &a.r.consequences {
+                if best.is_none_or(|b| c.rank() < b.rank()) {
+                    best = Some(*c);
+                }
+            }
+        }
+    }
+    best.map(|c| c.term().to_string()).unwrap_or_default()
+}
+
+fn render_vf(vf: &Vf, va: &VfAnn, oc: &OutCfg, ctx: Option<&ChromCtx>, mut st: Option<&mut Stats>, warn: &mut Vec<String>, s: &mut String) {
+    let vfh = of::vf_hash(vf, oc);
+    let log_vf = |st: &mut Option<&mut Stats>| {
+        if let Some(st) = st.as_mut() {
+            st.log_vf_cons(vf, &display_consequence(va));
+        }
+    };
+    match oc.fmt {
+        OutFmt::Vcf => {
+            let hashes = if vf.vep_skip {
+                vec![]
+            } else {
+                log_vf(&mut st);
+                of::vf_output_hashes(vf, va, oc, ctx, Some(vfh.clone()), warn, st.as_deref_mut())
+            };
+            s.push_str(&of::vcf_line(vf, &hashes, oc, ctx.map(|c| c.seq)));
+            s.push('\n');
+        }
+        OutFmt::Json => {
+            let j = if vf.vep_skip {
+                let mut m = std::collections::BTreeMap::new();
+                if let Some(l) = &vf.line {
+                    m.insert("input".to_string(), J::S(l.join(&oc.delimiter)));
+                }
+                J::O(m)
+            } else {
+                log_vf(&mut st);
+                let hashes = of::vf_output_hashes(vf, va, oc, ctx, Some(of::Hash::new()), warn, st.as_deref_mut());
+                of::json_record(vf, hashes, &vfh, oc)
+            };
+            j.encode(s);
+            s.push('\n');
+        }
+        _ => {
+            log_vf(&mut st);
+            let hashes = of::vf_output_hashes(vf, va, oc, ctx, Some(vfh), warn, st.as_deref_mut());
+            for h in hashes {
+                if oc.fmt == OutFmt::Tab {
+                    s.push_str(&of::tab_line(&h, oc));
+                } else {
+                    s.push_str(&of::vep_line(&h, oc));
+                }
+                s.push('\n');
+            }
+        }
+    }
+}
+
+fn stats_file_name(root: &str, typ: &str) -> String {
+    if let Some((r, ext)) = root.rsplit_once('.') {
+        if !r.is_empty() && !ext.is_empty() {
+            let le = ext.to_lowercase();
+            if le == typ {
+                return root.to_string();
+            } else if le == "txt" || le == "html" {
+                return format!("{r}.{typ}");
+            }
+        }
+    }
+    format!("{root}.{typ}")
+}
+
+fn read_synonyms(f: &str) -> Result<HashMap<String, HashSet<String>>, String> {
+    let r = open_maybe_gz(f)?;
+    let mut m: HashMap<String, HashSet<String>> = HashMap::new();
+    for l in r.lines() {
+        let l = l.map_err(|e| e.to_string())?;
+        if l.starts_with('#') {
+            continue;
+        }
+        let p: Vec<&str> = l.split('\t').collect();
+        if p.len() < 2 {
+            continue;
+        }
+        let (a, b) = (p[0].to_string(), p[1].to_string());
+        m.entry(a.clone()).or_default().insert(b.clone());
+        m.entry(b).or_default().insert(a);
+    }
+    Ok(m)
+}
+
+pub fn par_map<T: Sync, R: Send>(items: &[T], threads: usize, f: impl Fn(usize, &T) -> R + Sync) -> Vec<R> {
+    if threads <= 1 || items.len() < 64 {
+        return items.iter().enumerate().map(|(i, x)| f(i, x)).collect();
+    }
+    let n = items.len();
+    let chunk = n.div_ceil(threads * 4).max(16);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut slots: Vec<Option<Vec<R>>> = (0..n.div_ceil(chunk)).map(|_| None).collect();
+    let results = std::sync::Mutex::new(&mut slots);
+    std::thread::scope(|sc| {
+        for _ in 0..threads {
+            sc.spawn(|| loop {
+                let c = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let s = c * chunk;
+                if s >= n {
+                    break;
+                }
+                let e = (s + chunk).min(n);
+                let v: Vec<R> = (s..e).map(|i| f(i, &items[i])).collect();
+                results.lock().unwrap()[c] = Some(v);
+            });
+        }
+    });
+    slots.into_iter().flat_map(|v| v.unwrap()).collect()
+}
+
+pub fn par_chunks<T: Sync, R: Send>(items: &[T], threads: usize, f: impl Fn(&[T]) -> R + Sync) -> Vec<R> {
+    if threads <= 1 || items.len() < 64 {
+        return vec![f(items)];
+    }
+    let n = items.len();
+    let chunk = n.div_ceil(threads * 4).max(16);
+    let chunks: Vec<&[T]> = items.chunks(chunk).collect();
+    par_map(&chunks, threads.min(chunks.len()), |_, c| f(c))
+}
+
+pub fn mask(s: &str) -> String {
+    mask_paths(s)
+}

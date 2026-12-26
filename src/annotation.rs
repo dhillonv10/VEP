@@ -138,6 +138,7 @@ fn strip_prefix_id(s: &str) -> String {
 }
 
 pub struct LoadStats {
+    pub seqnames: std::collections::HashSet<String>,
     pub transcripts: usize,
     pub skipped_types: HashMap<String, usize>,
     pub orphans: usize,
@@ -147,7 +148,7 @@ pub fn load(path: &Path, vep_compat: bool) -> Result<(Vec<Transcript>, LoadStats
     let fmt = detect_format(path);
     let short_name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let include: &[&str] = if fmt == Format::Gff { GFF_INCLUDE } else { GTF_INCLUDE };
-    let mut stats = LoadStats { transcripts: 0, skipped_types: HashMap::new(), orphans: 0 };
+    let mut stats = LoadStats { seqnames: Default::default(), transcripts: 0, skipped_types: HashMap::new(), orphans: 0 };
 
     let mut recs: Vec<Rec> = Vec::new();
     let mut seen_lines: std::collections::HashSet<u64> = std::collections::HashSet::new();
@@ -160,6 +161,9 @@ pub fn load(path: &Path, vep_compat: bool) -> Result<(Vec<Transcript>, LoadStats
         let f: Vec<&str> = line.split('\t').collect();
         if f.len() < 9 {
             continue;
+        }
+        if !stats.seqnames.contains(f[0]) {
+            stats.seqnames.insert(f[0].to_string());
         }
         let ftype = f[2];
         let included = include.contains(&ftype);

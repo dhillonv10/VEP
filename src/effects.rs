@@ -33,7 +33,7 @@ impl Impact {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Csq {
     TranscriptAblation,
     SpliceAcceptor,
@@ -68,6 +68,14 @@ pub enum Csq {
     Downstream,
     Intergenic,
     SequenceVariant,
+    FeatureElongation,
+    FeatureTruncation,
+    TfbsAblation,
+    TfbsAmplification,
+    TfBindingSite,
+    RegulatoryAblation,
+    RegulatoryAmplification,
+    RegulatoryRegion,
 }
 
 impl Csq {
@@ -82,7 +90,9 @@ impl Csq {
             StopRetained => 21, Synonymous => 22, CodingSequence => 23, MatureMirna => 24,
             FivePrimeUtr => 25, ThreePrimeUtr => 26, NonCodingExon => 27, Intron => 28, Nmd => 29,
             NonCodingTranscript => 30, CodingTranscript => 31, Upstream => 32, Downstream => 33,
-            Intergenic => 40, SequenceVariant => 41,
+            Intergenic => 40, SequenceVariant => 41, FeatureElongation => 9, FeatureTruncation => 10,
+            TfbsAblation => 34, TfbsAmplification => 35, TfBindingSite => 36, RegulatoryAblation => 37,
+            RegulatoryAmplification => 38, RegulatoryRegion => 39,
         }
     }
 
@@ -122,6 +132,14 @@ impl Csq {
             Downstream => "downstream_gene_variant",
             Intergenic => "intergenic_variant",
             SequenceVariant => "sequence_variant",
+            FeatureElongation => "feature_elongation",
+            FeatureTruncation => "feature_truncation",
+            TfbsAblation => "TFBS_ablation",
+            TfbsAmplification => "TFBS_amplification",
+            TfBindingSite => "TF_binding_site_variant",
+            RegulatoryAblation => "regulatory_region_ablation",
+            RegulatoryAmplification => "regulatory_region_amplification",
+            RegulatoryRegion => "regulatory_region_variant",
         }
     }
 
@@ -129,12 +147,59 @@ impl Csq {
         use Csq::*;
         match self {
             TranscriptAblation | SpliceAcceptor | SpliceDonor | StopGained | Frameshift | StopLost | StartLost
-            | TranscriptAmplification => Impact::High,
-            InframeInsertion | InframeDeletion | Missense | ProteinAltering => Impact::Moderate,
+            | TranscriptAmplification | FeatureElongation | FeatureTruncation => Impact::High,
+            InframeInsertion | InframeDeletion | Missense | ProteinAltering | TfbsAblation => Impact::Moderate,
             SpliceDonor5thBase | SpliceRegion | SpliceDonorRegion | SplicePolypyrimidine | IncompleteTerminalCodon
             | StartRetained | StopRetained | Synonymous => Impact::Low,
             _ => Impact::Modifier,
         }
+    }
+
+    fn oc(&self) -> &'static (&'static str, u32, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str) {
+        let t = self.term();
+        crate::constants::OVERLAP_CONSEQUENCES.iter().find(|o| o.0 == t).expect("consequence in table")
+    }
+    pub fn display_term(&self) -> &'static str {
+        self.oc().2
+    }
+    pub fn ncbi_term(&self) -> &'static str {
+        self.oc().3
+    }
+    pub fn so_accession(&self) -> &'static str {
+        self.oc().4
+    }
+    pub fn label(&self) -> &'static str {
+        self.oc().5
+    }
+    pub fn description(&self) -> &'static str {
+        self.oc().7
+    }
+    /// `$oc->$term_method || $oc->SO_term` for --terms SO/display/NCBI.
+    pub fn term_for(&self, terms: &str) -> &'static str {
+        let t = match terms {
+            "display" => self.display_term(),
+            "NCBI" => self.ncbi_term(),
+            _ => self.term(),
+        };
+        if t.is_empty() { self.term() } else { t }
+    }
+    pub fn from_term(t: &str) -> Option<Csq> {
+        use Csq::*;
+        const ALL: &[Csq] = &[
+            TranscriptAblation, SpliceAcceptor, SpliceDonor, StopGained, Frameshift, StopLost, StartLost,
+            TranscriptAmplification, FeatureElongation, FeatureTruncation, InframeInsertion, InframeDeletion,
+            Missense, ProteinAltering, SpliceDonor5thBase, SpliceRegion, SpliceDonorRegion, SplicePolypyrimidine,
+            IncompleteTerminalCodon, StartRetained, StopRetained, Synonymous, CodingSequence, MatureMirna,
+            FivePrimeUtr, ThreePrimeUtr, NonCodingExon, Intron, Nmd, NonCodingTranscript, CodingTranscript,
+            Upstream, Downstream, TfbsAblation, TfbsAmplification, TfBindingSite, RegulatoryAblation,
+            RegulatoryAmplification, RegulatoryRegion, Intergenic, SequenceVariant,
+        ];
+        ALL.iter().copied().find(|c| c.term() == t)
+    }
+
+    /// The consequence's `include` hash requires `coding`.
+    pub fn is_coding(&self) -> bool {
+        self.include().iter().any(|(k, v)| *k == "coding" && *v == 1)
     }
 
     fn tier(&self) -> u32 {
@@ -169,6 +234,7 @@ impl Csq {
             NonCodingTranscript => &[("protein_coding", 0), ("within_feature", 1)],
             CodingTranscript => &[("protein_coding", 1), ("within_feature", 1)],
             Upstream | Downstream | Intergenic | SequenceVariant => &[("within_feature", 0)],
+            _ => &[],
         }
     }
 }
@@ -270,6 +336,9 @@ pub struct TvaOut {
     pub hgvsp: Option<String>,
     pub hgvs_offset: Option<i64>,
     pub distance: Option<i64>,
+    pub within_cds: bool,
+    /// Unshifted translation start (for run statistics).
+    pub translation_start: Option<i64>,
 }
 
 pub fn format_coords(s: Option<i64>, e: Option<i64>) -> String {
@@ -351,6 +420,10 @@ struct Tva<'a> {
     c_frameshift: Cell<Option<bool>>,
     c_ins_del_stop: Cell<Option<bool>>,
     c_ins_del_start: Cell<Option<bool>>,
+    /// --hgvsp_use_prediction
+    pub prediction: bool,
+    /// --remove_hgvsp_version
+    pub remove_hgvsp_version: bool,
 }
 
 /// Perl-style predicate cache: the slot is set to false *before* computing,
@@ -489,6 +562,8 @@ impl<'a> Tva<'a> {
             c_frameshift: Cell::new(None),
             c_ins_del_stop: Cell::new(None),
             c_ins_del_start: Cell::new(None),
+            prediction: false,
+            remove_hgvsp_version: false,
         };
         let (cdna, cds, c) = t.coords_at(0);
         t.cdna = cdna;
@@ -1263,9 +1338,15 @@ fn trim_seqs(r: &str, a: &str) -> (String, String) {
     (String::from_utf8_lossy(r).into_owned(), String::from_utf8_lossy(a).into_owned())
 }
 
+#[derive(Clone, Debug, Default)]
 pub struct Options {
-    pub hgvs: bool,
+    pub hgvsc: bool,
+    pub hgvsp: bool,
     pub numbers: bool,
+    pub no_escape: bool,
+    pub prediction: bool,
+    pub remove_hgvsp_version: bool,
+    pub is_reference: bool,
 }
 
 /// Annotate one allele against one transcript.
@@ -1280,9 +1361,14 @@ pub fn annotate(
     shift: Option<&Shift>,
     opts: &Options,
 ) -> TvaOut {
-    let t = Tva::new(tr, sq, vs, ve, ref_vfs, alt_vfs);
-    let mut out = TvaOut { consequences: t.consequences(), ..Default::default() };
+    let mut t = Tva::new(tr, sq, vs, ve, ref_vfs, alt_vfs);
+    t.prediction = opts.prediction;
+    t.remove_hgvsp_version = opts.remove_hgvsp_version;
+    let mut out = TvaOut { consequences: t.consequences(), within_cds: t.within_cds(), ..Default::default() };
     let pre = &t.pre;
+    if pre.coding {
+        out.translation_start = t.c.tl_s;
+    }
     if opts.numbers {
         if pre.exon {
             out.exon = t.numbers(true);
@@ -1312,13 +1398,15 @@ pub fn annotate(
                 out.protein_position = Some(format_coords(t.c.tl_s, t.c.tl_e));
             }
         }
-        if opts.hgvs {
-            let offset = shift.map(|s| s.length).unwrap_or(0);
+        let offset = shift.map(|s| s.length).unwrap_or(0);
+        if opts.hgvsc && !opts.is_reference {
             out.hgvsc = crate::hgvs::hgvs_transcript(&t.hgvs_ctx(), shift, var_class);
             if offset != 0 && out.hgvsc.is_some() {
                 out.hgvs_offset = Some(offset * tr.strand);
             }
-            out.hgvsp = t.hgvs_protein(shift, var_class).map(|p| p.replace('=', "%3D"));
+        }
+        if opts.hgvsp && !opts.is_reference {
+            out.hgvsp = t.hgvs_protein(shift, var_class).map(|p| if opts.no_escape { p } else { p.replace('=', "%3D") });
             if offset != 0 && out.hgvsp.is_some() {
                 out.hgvs_offset = Some(offset * tr.strand);
             }
@@ -1380,7 +1468,7 @@ impl<'a> Tva<'a> {
             return None;
         }
         let pid = coding.protein_id.clone().unwrap_or_default();
-        let ref_name = crate::transcript::versioned(&pid, coding.protein_version.as_deref());
+        let ref_name = crate::transcript::versioned(&pid, if self.remove_hgvsp_version { None } else { coding.protein_version.as_deref() });
         let alt_codon = self.codon_for(&c, &alt_vfs, false);
         let ref_codon = self.codon_for(&c, &ref_vfs, true);
         let alt_pep = self.peptide_for(alt_codon.as_deref(), &alt_vfs);
@@ -1586,6 +1674,9 @@ impl<'a> Tva<'a> {
 
     fn format_protein(&self, ref_name: &str, mut n: Notation, alt_cds: Option<&str>) -> String {
         let mut h = format!("{ref_name}:p.");
+        if self.prediction {
+            h.push('(');
+        }
         let first3 = |s: &str| s.chars().take(3).collect::<String>();
         let last3 = |s: &str| {
             let c: Vec<char> = s.chars().collect();
@@ -1650,6 +1741,9 @@ impl<'a> Tva<'a> {
             h.push_str(&format!("{}{}_{}{}", n.ref_, n.start, n.alt, n.end));
         } else {
             h.push_str(&format!("{}{}{}", n.ref_, n.start, n.alt));
+        }
+        if self.prediction {
+            h.push(')');
         }
         h
     }

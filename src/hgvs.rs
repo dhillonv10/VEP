@@ -8,6 +8,19 @@ use crate::transcript::Transcript;
 
 /// hgvs_variant_notation: classify the change in feature-slice coordinates.
 pub fn variant_notation(alt: &str, ref_seq: &str, ref_start: i64, ref_end: i64) -> Option<Notation> {
+    variant_notation_display(alt, ref_seq, ref_start, ref_end, ref_start, ref_end, 1)
+}
+
+/// hgvs_variant_notation with separate display coordinates and lookup order.
+pub fn variant_notation_display(
+    alt: &str,
+    ref_seq: &str,
+    ref_start: i64,
+    ref_end: i64,
+    display_start: i64,
+    display_end: i64,
+    lookup_order: i64,
+) -> Option<Notation> {
     let ref_length = (ref_end - ref_start + 1).max(0);
     let alt = alt.replace('-', "");
     let alt_length = alt.len() as i64;
@@ -15,7 +28,7 @@ pub fn variant_notation(alt: &str, ref_seq: &str, ref_start: i64, ref_end: i64) 
     if ref_allele == alt {
         return None;
     }
-    let mut n = Notation { start: ref_start, end: ref_end, ref_: ref_allele.clone(), alt: alt.clone(), ..Default::default() };
+    let mut n = Notation { start: display_start, end: display_end, ref_: ref_allele.clone(), alt: alt.clone(), ..Default::default() };
     if alt_length == 0 {
         n.typ = "del".into();
         return Some(n);
@@ -31,7 +44,8 @@ pub fn variant_notation(alt: &str, ref_seq: &str, ref_start: i64, ref_end: i64) 
         return Some(n);
     }
     if ref_length == 0 {
-        for dir in [1, -1] {
+        let dirs: [i64; 2] = if lookup_order == 1 { [1, -1] } else { [-1, 1] };
+        for dir in dirs {
             let prev = if dir == 1 {
                 psubstr(ref_seq, ref_end, Some(alt_length))
             } else {
@@ -39,16 +53,16 @@ pub fn variant_notation(alt: &str, ref_seq: &str, ref_start: i64, ref_end: i64) 
             };
             if prev == Some(alt.as_str()) {
                 if dir == 1 {
-                    n.end = ref_start + alt_length - 1;
+                    n.end = display_start + alt_length - 1;
                 } else {
-                    n.start = ref_end - alt_length + 1;
+                    n.start = display_end - alt_length + 1;
                 }
                 n.typ = "dup".into();
                 return Some(n);
             }
         }
-        n.start = ref_end;
-        n.end = ref_start;
+        n.start = display_end;
+        n.end = display_start;
         n.typ = "ins".into();
         return Some(n);
     }

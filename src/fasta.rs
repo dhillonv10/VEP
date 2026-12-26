@@ -20,6 +20,7 @@ pub struct Genome {
     gz: bool,
     index: HashMap<String, FaiEntry>,
     names: Vec<String>,
+    lens: HashMap<String, i64>,
     current: Option<(String, Arc<Vec<u8>>)>,
 }
 
@@ -33,7 +34,7 @@ fn is_gz(p: &Path) -> std::io::Result<bool> {
 impl Genome {
     pub fn open(path: &Path) -> Result<Genome, String> {
         let gz = is_gz(path).map_err(|e| format!("cannot open FASTA {}: {e}", path.display()))?;
-        let mut g = Genome { path: path.to_path_buf(), gz, index: HashMap::new(), names: vec![], current: None };
+        let mut g = Genome { path: path.to_path_buf(), gz, index: HashMap::new(), names: vec![], lens: HashMap::new(), current: None };
         if gz {
             g.scan_names_gz()?;
         } else {
@@ -108,14 +109,39 @@ impl Genome {
     fn scan_names_gz(&mut self) -> Result<(), String> {
         let f = File::open(&self.path).map_err(|e| e.to_string())?;
         let r = BufReader::with_capacity(1 << 20, flate2::read::MultiGzDecoder::new(f));
+        let mut cur: Option<String> = None;
+        let mut n = 0i64;
         for line in r.split(b'\n') {
             let line = line.map_err(|e| e.to_string())?;
             if line.first() == Some(&b'>') {
+                if let Some(c) = cur.take() {
+                    self.lens.insert(c, n);
+                }
                 let name = String::from_utf8_lossy(&line[1..]).split_whitespace().next().unwrap_or("").to_string();
-                self.names.push(name);
+                self.names.push(name.clone());
+                cur = Some(name);
+                n = 0;
+            } else {
+                n += line.iter().filter(|b| !b.is_ascii_whitespace()).count() as i64;
             }
         }
+        if let Some(c) = cur.take() {
+            self.lens.insert(c, n);
+        }
         Ok(())
+    }
+
+    /// Sequence lengths by name.
+    pub fn lengths(&self) -> HashMap<String, i64> {
+        let mut m = self.lens.clone();
+        for (k, e) in &self.index {
+            m.insert(k.clone(), e.len as i64);
+        }
+        m
+    }
+
+    pub fn names(&self) -> &[String] {
+        &self.names
     }
 
     /// Resolve a VCF/GFF chromosome name to a name present in the FASTA.

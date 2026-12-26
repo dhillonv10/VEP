@@ -1,0 +1,1389 @@
+//! Port of Bio::EnsEMBL::VEP::OutputFactory and its VEP_output, Tab, VCF
+//! and JSON subclasses: per-allele output hashes, the pick family of
+//! filters, and line formatting.
+
+use crate::annotation::ChromIndex;
+use crate::config::Config;
+use crate::constants::{field_description, DEFAULT_OUTPUT_COLS, FLAG_FIELDS};
+use crate::effects::{annotate, format_coords, genomic_shift, overlap, Csq, Options, Shift, TvaOut};
+use crate::genomic;
+use crate::json::J;
+use crate::seq::revcomp;
+use crate::transcript::{TrSeqs, Transcript};
+use crate::variant::Vf;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, OnceLock};
+
+/// An output value: scalar or list (Perl arrayref).
+#[derive(Clone, Debug, PartialEq)]
+pub enum V {
+    S(String),
+    L(Vec<String>),
+    /// Pre-encoded JSON (GA4GH VRS object in JSON output).
+    Raw(String),
+}
+
+impl V {
+    pub fn s(x: impl Into<String>) -> V {
+        V::S(x.into())
+    }
+    /// convert_arrayref
+    pub fn join(&self, sep: &str) -> String {
+        match self {
+            V::S(s) | V::Raw(s) => s.clone(),
+            V::L(l) => l.join(sep),
+        }
+    }
+}
+
+pub type Hash = BTreeMap<String, V>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutFmt {
+    Vep,
+    Tab,
+    Vcf,
+    Json,
+}
+
+/// Output-relevant parameters, resolved once.
+pub struct OutCfg {
+    pub fmt: OutFmt,
+    pub terms: String,
+    pub no_escape: bool,
+    pub pick_order: Vec<String>,
+    pub most_severe: bool,
+    pub summary: bool,
+    pub pick: bool,
+    pub pick_allele: bool,
+    pub per_gene: bool,
+    pub pick_allele_gene: bool,
+    pub flag_pick: bool,
+    pub flag_pick_allele: bool,
+    pub flag_pick_allele_gene: bool,
+    pub coding_only: bool,
+    pub no_intergenic: bool,
+    pub process_ref_homs: bool,
+    pub variant_class: bool,
+    pub allele_number: bool,
+    pub show_ref_allele: bool,
+    pub uploaded_allele: bool,
+    pub minimal: bool,
+    pub ambiguity: bool,
+    pub hgvsg: bool,
+    pub hgvsc: bool,
+    pub hgvsp: bool,
+    pub spdi: bool,
+    pub ga4gh_vrs: bool,
+    pub numbers: bool,
+    pub symbol: bool,
+    pub ccds: bool,
+    pub protein: bool,
+    pub canonical: bool,
+    pub biotype: bool,
+    pub mane_select: bool,
+    pub mane_plus_clinical: bool,
+    pub tsl: bool,
+    pub appris: bool,
+    pub transcript_version: bool,
+    pub gene_version: bool,
+    pub total_length: bool,
+    pub shift_3prime: bool,
+    pub shift_genomic: bool,
+    pub shift_length: bool,
+    pub hgvsp_use_prediction: bool,
+    pub remove_hgvsp_version: bool,
+    pub keep_csq: bool,
+    pub vcf_info_field: String,
+    pub flag_fields: Vec<String>,
+    /// Columns for tab / vcf output.
+    pub fields: Vec<String>,
+    /// Custom header pairs [name, description] (GFF/GTF sources and --custom).
+    pub custom_headers: Vec<(String, String)>,
+    pub field_order: HashMap<String, usize>,
+    pub input_is_vcf: bool,
+    pub delimiter: String,
+    pub assembly: Option<String>,
+    pub vep_compat: bool,
+    pub up: i64,
+    pub down: i64,
+    pub no_stats: bool,
+}
+
+pub const VCF_COLS: &[&str] = &[
+    "Allele", "Consequence", "IMPACT", "SYMBOL", "Gene", "Feature_type", "Feature", "BIOTYPE", "EXON", "INTRON",
+    "HGVSc", "HGVSp", "cDNA_position", "CDS_position", "Protein_position", "Amino_acids", "Codons",
+    "Existing_variation",
+];
+
+/// OutputFactory::flag_fields
+pub fn flag_fields(cfg: &Config) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (flag, fields) in FLAG_FIELDS {
+        if cfg.on(flag) {
+            for f in *fields {
+                if !out.iter().any(|x| x == f) {
+                    out.push(f.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+impl OutCfg {
+    pub fn new(cfg: &Config, custom_headers: Vec<(String, String)>, input_is_vcf: bool) -> OutCfg {
+        let fmt = match cfg.str_or("output_format", "vep") {
+            "vcf" => OutFmt::Vcf,
+            "tab" => OutFmt::Tab,
+            "json" => OutFmt::Json,
+            _ => OutFmt::Vep,
+        };
+        let ff = flag_fields(cfg);
+        let user_fields = cfg.list("fields");
+        let fields: Vec<String> = if !user_fields.is_empty() {
+            user_fields
+        } else {
+            match fmt {
+                OutFmt::Vcf => {
+                    let mut f: Vec<String> = VCF_COLS.iter().map(|s| s.to_string()).collect();
+                    for x in &ff {
+                        if !VCF_COLS.contains(&x.as_str()) {
+                            f.push(x.clone());
+                        }
+                    }
+                    f.extend(custom_headers.iter().map(|h| h.0.clone()));
+                    f
+                }
+                OutFmt::Tab => {
+                    let mut f: Vec<String> = DEFAULT_OUTPUT_COLS.iter().map(|s| s.to_string()).collect();
+                    f.extend(ff.iter().cloned());
+                    f.extend(custom_headers.iter().map(|h| h.0.clone()));
+                    f
+                }
+                _ => ff.clone(),
+            }
+        };
+        let field_order = ff.iter().enumerate().map(|(i, f)| (f.clone(), i)).collect();
+        let (up, down) = cfg.distances();
+        OutCfg {
+            fmt,
+            terms: cfg.str_or("terms", "SO").to_string(),
+            no_escape: cfg.on("no_escape"),
+            pick_order: cfg.list("pick_order"),
+            most_severe: cfg.on("most_severe"),
+            summary: cfg.on("summary"),
+            pick: cfg.on("pick"),
+            pick_allele: cfg.on("pick_allele"),
+            per_gene: cfg.on("per_gene"),
+            pick_allele_gene: cfg.on("pick_allele_gene"),
+            flag_pick: cfg.on("flag_pick"),
+            flag_pick_allele: cfg.on("flag_pick_allele"),
+            flag_pick_allele_gene: cfg.on("flag_pick_allele_gene"),
+            coding_only: cfg.on("coding_only"),
+            no_intergenic: cfg.on("no_intergenic"),
+            process_ref_homs: cfg.on("process_ref_homs"),
+            variant_class: cfg.on("variant_class"),
+            allele_number: cfg.on("allele_number"),
+            show_ref_allele: cfg.on("show_ref_allele"),
+            uploaded_allele: cfg.on("uploaded_allele"),
+            minimal: cfg.int("minimal") == Some(1),
+            ambiguity: cfg.on("ambiguity"),
+            hgvsg: cfg.on("hgvsg"),
+            hgvsc: cfg.on("hgvsc"),
+            hgvsp: cfg.on("hgvsp"),
+            spdi: cfg.on("spdi"),
+            ga4gh_vrs: cfg.on("ga4gh_vrs"),
+            numbers: cfg.on("numbers"),
+            symbol: cfg.on("symbol"),
+            ccds: cfg.on("ccds"),
+            protein: cfg.on("protein"),
+            canonical: cfg.on("canonical"),
+            biotype: cfg.on("biotype"),
+            mane_select: cfg.on("mane_select"),
+            mane_plus_clinical: cfg.on("mane_plus_clinical"),
+            tsl: cfg.on("tsl"),
+            appris: cfg.on("appris"),
+            transcript_version: cfg.on("transcript_version"),
+            gene_version: cfg.on("gene_version"),
+            total_length: cfg.on("total_length"),
+            shift_3prime: cfg.on("shift_3prime"),
+            shift_genomic: cfg.on("shift_genomic"),
+            shift_length: cfg.on("shift_length"),
+            hgvsp_use_prediction: cfg.on("hgvsp_use_prediction"),
+            remove_hgvsp_version: cfg.on("remove_hgvsp_version"),
+            keep_csq: cfg.on("keep_csq"),
+            vcf_info_field: cfg.s("vcf_info_field").filter(|s| !s.is_empty()).unwrap_or("CSQ").to_string(),
+            flag_fields: ff,
+            fields,
+            custom_headers,
+            field_order,
+            input_is_vcf,
+            delimiter: match cfg.s("delimiter") {
+                Some(d) if d.contains('+') => " ".to_string(),
+                Some(d) => d.to_string(),
+                None => "\t".to_string(),
+            },
+            assembly: cfg.s("assembly").map(|s| s.to_string()),
+            vep_compat: cfg.on("gff_vep_compat"),
+            up,
+            down,
+            no_stats: cfg.on("no_stats"),
+        }
+    }
+
+    fn any_pick(&self) -> bool {
+        self.pick || self.pick_allele || self.per_gene || self.pick_allele_gene
+    }
+}
+
+/// Per-chromosome annotation context.
+pub struct ChromCtx<'a> {
+    pub index: &'a ChromIndex,
+    pub seqs: &'a [OnceLock<Arc<TrSeqs>>],
+    pub seq: &'a [u8],
+    pub vep_compat: bool,
+}
+
+impl<'a> ChromCtx<'a> {
+    pub fn tr_seqs(&self, i: usize) -> Arc<TrSeqs> {
+        self.seqs[i].get_or_init(|| Arc::new(self.index.transcripts[i].build_seqs(self.seq, self.vep_compat))).clone()
+    }
+}
+
+/// One VariationFeatureOverlapAllele.
+#[derive(Clone, Debug)]
+pub struct Ann {
+    /// Transcript index in the chromosome index (None: intergenic).
+    pub tr: Option<usize>,
+    pub allele: String,
+    pub allele_number: usize,
+    pub is_reference: bool,
+    pub r: TvaOut,
+    pub shift: Option<Shift>,
+    pub pick: bool,
+}
+
+/// One VariationFeatureOverlap (a transcript, or the intergenic region).
+#[derive(Clone, Debug)]
+pub struct Vfo {
+    pub key: String,
+    pub tr: Option<usize>,
+    /// Reference allele first, then alternates.
+    pub alleles: Vec<Ann>,
+    pub affects_cds: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct VfAnn {
+    pub tvs: Vec<Vfo>,
+    pub intergenic: Option<Vfo>,
+}
+
+/// _raw_allele_hashes: (seq, is_reference, allele_number)
+pub fn raw_alleles(vf: &Vf) -> Vec<(String, bool, usize)> {
+    let alleles: Vec<&str> = vf.allele_string.split('/').collect();
+    let mut ref_allele = alleles.first().copied().unwrap_or("").to_string();
+    if ref_allele.is_empty() {
+        ref_allele = "-".into();
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut uniq: Vec<String> = Vec::new();
+    for a in &alleles {
+        let a = if a.is_empty() { "-".to_string() } else { a.to_string() };
+        if seen.insert(a.clone()) {
+            uniq.push(a);
+        }
+    }
+    let mut out = vec![(ref_allele.clone(), true, 0usize)];
+    let mut n = vf.base_allele_number;
+    for a in uniq {
+        if a == ref_allele {
+            continue;
+        }
+        n += 1;
+        if a == "*" || a == "<DEL:*>" {
+            continue;
+        }
+        out.push((a, false, n));
+    }
+    out
+}
+
+/// Annotate one variation feature against the transcripts of its chromosome.
+pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
+    let alleles = raw_alleles(vf);
+    let need_ref = oc.process_ref_homs || vf.unique_ind;
+    let so_class = vf.class_so_term();
+    let var_class = crate::vcf::var_class_display(&so_class);
+    let ref_seq = alleles[0].0.clone();
+    let opts = Options {
+        hgvsc: oc.hgvsc,
+        hgvsp: oc.hgvsp,
+        numbers: oc.numbers,
+        no_escape: oc.no_escape,
+        prediction: oc.hgvsp_use_prediction,
+        remove_hgvsp_version: oc.remove_hgvsp_version,
+        is_reference: false,
+    };
+    let want_shift = oc.hgvsc || oc.hgvsp || oc.shift_3prime;
+    let mut out = VfAnn::default();
+    if let Some(ctx) = ctx {
+        let (up, down) = (oc.up, oc.down);
+        let flank = up.max(down);
+        let (lo, hi) = (vf.start.min(vf.end), vf.start.max(vf.end));
+        let mut shift_cache: HashMap<(String, i64), Option<Shift>> = HashMap::new();
+        for ti in ctx.index.query(lo, hi, flank) {
+            let tr: &Transcript = &ctx.index.transcripts[ti];
+            let fs = tr.start - if tr.strand == 1 { up } else { down };
+            let fe = tr.end + if tr.strand == 1 { down } else { up };
+            if !overlap(vf.start, vf.end, fs, fe) {
+                continue;
+            }
+            let sq = ctx.tr_seqs(ti);
+            let mut anns = Vec::new();
+            let mut affects_cds = false;
+            for (seq, is_ref, num) in &alleles {
+                if *is_ref && !need_ref {
+                    continue;
+                }
+                let shift = if want_shift && !*is_ref {
+                    shift_cache
+                        .entry((seq.clone(), tr.strand))
+                        .or_insert_with(|| genomic_shift(ctx.seq, vf.start, vf.end, &ref_seq, seq, var_class, tr.strand))
+                        .clone()
+                } else {
+                    None
+                };
+                let o = Options { is_reference: *is_ref, ..opts.clone() };
+                let r = annotate(tr, &sq, vf.start, vf.end, &ref_seq, seq, var_class, shift.as_ref(), &o);
+                if !*is_ref && r.within_cds {
+                    affects_cds = true;
+                }
+                anns.push(Ann { tr: Some(ti), allele: seq.clone(), allele_number: *num, is_reference: *is_ref, r, shift, pick: false });
+            }
+            out.tvs.push(Vfo { key: tr.id.clone(), tr: Some(ti), alleles: anns, affects_cds });
+        }
+    }
+    out.tvs.sort_by(|a, b| a.key.cmp(&b.key));
+    if out.tvs.is_empty() {
+        let mut anns = Vec::new();
+        for (seq, is_ref, num) in &alleles {
+            if *is_ref && !need_ref {
+                continue;
+            }
+            let r = TvaOut { consequences: vec![Csq::Intergenic], ..Default::default() };
+            anns.push(Ann { tr: None, allele: seq.clone(), allele_number: *num, is_reference: *is_ref, r, shift: None, pick: false });
+        }
+        out.intergenic = Some(Vfo { key: String::new(), tr: None, alleles: anns, affects_cds: false });
+    }
+    out
+}
+
+/// rejoin_variants_in_InputBuffer: merge the annotations of split
+/// multi-allelic records back into the first piece.
+pub fn rejoin(first: &mut VfAnn, other: VfAnn, other_allele_string: &str) {
+    for mut tv in other.tvs {
+        tv.key = format!("{}_{}", other_allele_string, tv.key);
+        first.tvs.push(tv);
+    }
+    first.tvs.sort_by(|a, b| a.key.cmp(&b.key));
+    if let Some(iv) = other.intergenic {
+        match first.intergenic.as_mut() {
+            Some(oiv) => oiv.alleles.extend(iv.alleles.into_iter().filter(|a| !a.is_reference)),
+            None => first.intergenic = Some(iv),
+        }
+    }
+}
+
+// ---------------------------------------------------------------- pick
+
+#[derive(Clone, Debug)]
+struct PickInfo {
+    idx: usize,
+    vals: HashMap<&'static str, i64>,
+}
+
+fn pick_info(idx: usize, a: &Ann, ctx: Option<&ChromCtx>) -> PickInfo {
+    let mut v: HashMap<&'static str, i64> = HashMap::new();
+    for (k, d) in [
+        ("mane_select", 1),
+        ("mane_plus_clinical", 1),
+        ("canonical", 1),
+        ("ccds", 1),
+        ("length", 0),
+        ("biotype", 1),
+        ("tsl", 100),
+        ("appris", 100),
+        ("ensembl", 1),
+        ("refseq", 1),
+    ] {
+        v.insert(k, d);
+    }
+    if let (Some(ti), Some(ctx)) = (a.tr, ctx) {
+        let tr = &ctx.index.transcripts[ti];
+        v.insert("mane_select", if tr.mane_select { 0 } else { 1 });
+        v.insert("mane_plus_clinical", if tr.mane_plus_clinical { 0 } else { 1 });
+        v.insert("canonical", if tr.canonical { 0 } else { 1 });
+        v.insert("biotype", if tr.biotype == "protein_coding" { 0 } else { 1 });
+        v.insert("ccds", if tr.ccds.as_deref().is_some_and(|c| c != "-") { 0 } else { 1 });
+        match tr.source.to_lowercase().as_str() {
+            "ensembl" => {
+                v.insert("ensembl", 0);
+            }
+            "refseq" => {
+                v.insert("refseq", 0);
+            }
+            _ => {}
+        }
+        let len = if tr.coding.is_some() { ctx.tr_seqs(ti).translateable.len() as i64 } else { tr.length };
+        v.insert("length", -len);
+        if let Some(t) = &tr.tsl {
+            let s = format!("tsl{t}");
+            if let Some(d) = tsl_digits(&s) {
+                v.insert("tsl", d);
+            }
+        }
+    }
+    PickInfo { idx, vals: v }
+}
+
+fn tsl_digits(s: &str) -> Option<i64> {
+    let i = s.find("tsl")?;
+    let d: String = s[i + 3..].chars().take_while(|c| c.is_ascii_digit()).collect();
+    let n: i64 = d.parse().ok()?;
+    if n == 0 {
+        None
+    } else {
+        Some(n)
+    }
+}
+
+/// pick_worst_VariationFeatureOverlapAllele over `cands` (indices into `all`).
+fn pick_worst(cands: &[usize], all: &[&Ann], order: &[String], ctx: Option<&ChromCtx>) -> Option<usize> {
+    if cands.is_empty() {
+        return None;
+    }
+    if cands.len() == 1 {
+        return Some(cands[0]);
+    }
+    let mut infos: Vec<PickInfo> = cands.iter().map(|&i| pick_info(i, all[i], ctx)).collect();
+    for cat in order {
+        let key: &'static str = match cat.as_str() {
+            "mane_select" => "mane_select",
+            "mane_plus_clinical" => "mane_plus_clinical",
+            "canonical" => "canonical",
+            "ccds" => "ccds",
+            "length" => "length",
+            "biotype" => "biotype",
+            "tsl" => "tsl",
+            "appris" => "appris",
+            "ensembl" => "ensembl",
+            "refseq" => "refseq",
+            "rank" => "rank",
+            _ => "__unknown",
+        };
+        if key == "rank" {
+            for inf in infos.iter_mut() {
+                let a = all[inf.idx];
+                let r = a.r.consequences.iter().map(|c| c.rank() as i64).min().unwrap_or(1000);
+                inf.vals.insert("rank", r);
+            }
+        }
+        let get = |i: &PickInfo| i.vals.get(key).copied().unwrap_or(0);
+        infos.sort_by_key(|i| get(i));
+        let first = get(&infos[0]);
+        let n = infos.iter().take_while(|i| get(i) == first).count();
+        if n == 1 {
+            return Some(infos[0].idx);
+        }
+        infos.truncate(n);
+    }
+    Some(infos[0].idx)
+}
+
+/// pick_VariationFeatureOverlapAllele_per_gene
+fn pick_per_gene(cands: &[usize], all: &[&Ann], order: &[String], ctx: Option<&ChromCtx>) -> Vec<usize> {
+    let mut ret = Vec::new();
+    let mut by_gene: Vec<(String, Vec<usize>)> = Vec::new();
+    for &i in cands {
+        match (all[i].tr, ctx) {
+            (Some(ti), Some(c)) => {
+                let g = c.index.transcripts[ti].gene_id.clone().unwrap_or_default();
+                match by_gene.iter_mut().find(|(k, _)| *k == g) {
+                    Some((_, v)) => v.push(i),
+                    None => by_gene.push((g, vec![i])),
+                }
+            }
+            _ => ret.push(i),
+        }
+    }
+    for (_, v) in by_gene {
+        if let Some(p) = pick_worst(&v, all, order, ctx) {
+            ret.push(p);
+        }
+    }
+    ret
+}
+
+fn group_by_allele(cands: &[usize], all: &[&Ann]) -> Vec<Vec<usize>> {
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    for &i in cands {
+        let k = &all[i].allele;
+        match groups.iter_mut().find(|(a, _)| a == k) {
+            Some((_, v)) => v.push(i),
+            None => groups.push((k.clone(), vec![i])),
+        }
+    }
+    groups.into_iter().map(|g| g.1).collect()
+}
+
+/// get_all_VariationFeatureOverlapAlleles + filter_VariationFeatureOverlapAlleles.
+/// Returns the selected alleles with their PICK flags.
+pub fn select_vfoas<'b>(vf: &Vf, va: &'b VfAnn, oc: &OutCfg, ctx: Option<&ChromCtx>) -> Vec<(&'b Ann, bool)> {
+    if oc.no_intergenic && va.intergenic.is_some() {
+        return vec![];
+    }
+    let mut vfos: Vec<&Vfo> = va.tvs.iter().collect();
+    if oc.coding_only {
+        vfos.retain(|v| v.affects_cds);
+    } else if let Some(iv) = &va.intergenic {
+        vfos.push(iv);
+    }
+    let all: Vec<&Ann> = if vf.unique_ind {
+        vfos.iter().filter_map(|v| v.alleles.iter().find(|a| a.is_reference)).collect()
+    } else if oc.process_ref_homs {
+        vfos.iter().flat_map(|v| v.alleles.iter()).collect()
+    } else {
+        vfos.iter().flat_map(|v| v.alleles.iter().filter(|a| !a.is_reference)).collect()
+    };
+    if all.is_empty() {
+        return vec![];
+    }
+    let idx: Vec<usize> = (0..all.len()).collect();
+    let order = &oc.pick_order;
+    let keep: Vec<usize> = if oc.pick {
+        pick_worst(&idx, &all, order, ctx).into_iter().collect()
+    } else if oc.pick_allele {
+        group_by_allele(&idx, &all).iter().filter_map(|g| pick_worst(g, &all, order, ctx)).collect()
+    } else if oc.per_gene {
+        pick_per_gene(&idx, &all, order, ctx)
+    } else if oc.pick_allele_gene {
+        group_by_allele(&idx, &all).iter().flat_map(|g| pick_per_gene(g, &all, order, ctx)).collect()
+    } else {
+        idx.clone()
+    };
+    let mut picked = vec![false; all.len()];
+    if !oc.any_pick() {
+        if oc.flag_pick {
+            if let Some(w) = pick_worst(&idx, &all, order, ctx) {
+                picked[w] = true;
+            }
+        } else if oc.flag_pick_allele {
+            for g in group_by_allele(&idx, &all) {
+                if let Some(w) = pick_worst(&g, &all, order, ctx) {
+                    picked[w] = true;
+                }
+            }
+        } else if oc.flag_pick_allele_gene {
+            for g in group_by_allele(&idx, &all) {
+                for w in pick_per_gene(&g, &all, order, ctx) {
+                    picked[w] = true;
+                }
+            }
+        }
+    }
+    keep.into_iter().map(|i| (all[i], picked[i])).collect()
+}
+
+// ---------------------------------------------------------------- hashes
+
+pub struct VfExtra {
+    pub hgvsg: Option<HashMap<String, String>>,
+    pub spdi: Option<HashMap<String, String>>,
+}
+
+/// VariationFeature_to_output_hash
+pub fn vf_hash(vf: &Vf, oc: &OutCfg) -> Hash {
+    let mut h = Hash::new();
+    let chr = vf.original_chr.as_deref().unwrap_or(&vf.chr);
+    let so = vf.class_so_term();
+    let as_or = |s: &str| if s.is_empty() { so.clone() } else { s.to_string() };
+    let var_name = format!("{}_{}_{}", chr, vf.start, as_or(&vf.allele_string));
+    let name = vf.variation_name.clone().unwrap_or_default();
+    let uploaded = if name != "." && name != var_name {
+        name
+    } else {
+        format!("{}_{}_{}", chr, vf.start, as_or(vf.original_allele_string.as_deref().unwrap_or(&vf.allele_string)))
+    };
+    h.insert("Uploaded_variation".into(), V::S(uploaded));
+    h.insert("Location".into(), V::S(format!("{}:{}", vf.chr, format_coords(Some(vf.start), Some(vf.end)))));
+    if oc.variant_class {
+        h.insert("VARIANT_CLASS".into(), V::S(so.clone()));
+    }
+    if let Some(ind) = &vf.individual {
+        h.insert("IND".into(), V::S(ind.clone()));
+        if let Some(g) = &vf.genotype {
+            let u: std::collections::BTreeSet<&String> = g.iter().collect();
+            let z = format!("{}{}", if u.len() > 1 { "HET" } else { "HOM" }, if vf.hom_ref { "REF" } else { "" });
+            h.insert("ZYG".into(), V::S(z));
+        }
+    }
+    if !vf.genotype_ind.is_empty() {
+        let mut tmp = Vec::new();
+        for (ind, g) in &vf.genotype_ind {
+            let u: std::collections::BTreeSet<&String> = g.iter().collect();
+            tmp.push(format!(
+                "{}:{}{}",
+                ind,
+                if u.len() > 1 { "HET" } else { "HOM" },
+                if vf.hom_ref_samples.contains(ind) { "REF" } else { "" }
+            ));
+        }
+        h.insert("ZYG".into(), V::L(tmp));
+    }
+    if vf.minimised && oc.minimal {
+        h.insert("MINIMISED".into(), V::s("1"));
+    }
+    if oc.ambiguity && !vf.is_sv() {
+        if let Some(a) = genomic::ambig_code(vf) {
+            h.insert("AMBIGUITY".into(), V::S(a));
+        }
+    }
+    if !vf.nearest.is_empty() {
+        h.insert("NEAREST".into(), V::L(vf.nearest.clone()));
+    }
+    if vf.check_ref_failed {
+        h.insert("CHECK_REF".into(), V::s("failed"));
+    }
+    h
+}
+
+fn term(c: &Csq, terms: &str) -> String {
+    c.term_for(terms).to_string()
+}
+
+/// VariationFeatureOverlapAllele_to_output_hash + the Transcript /
+/// Intergenic specialisations.
+pub fn vfoa_hash(
+    mut h: Hash,
+    a: &Ann,
+    pick: bool,
+    vf: &Vf,
+    oc: &OutCfg,
+    ctx: Option<&ChromCtx>,
+    extra: &mut VfExtra,
+) -> Hash {
+    let mut ocs = a.r.consequences.clone();
+    ocs.sort_by_key(|c| c.rank());
+    h.insert("Consequence".into(), V::L(ocs.iter().map(|c| term(c, &oc.terms)).collect()));
+    if let Some(c) = ocs.first() {
+        h.insert("IMPACT".into(), V::s(c.impact().as_str()));
+    }
+    let mut allele = a.allele.clone();
+    if oc.shift_genomic && oc.shift_3prime {
+        if let Some(s) = &a.shift {
+            allele = s.hgvs_allele.clone();
+        }
+    }
+    h.insert("Allele".into(), V::S(allele.clone()));
+    if oc.allele_number {
+        h.insert("ALLELE_NUM".into(), V::S(a.allele_number.to_string()));
+    }
+    if oc.show_ref_allele {
+        h.insert("REF_ALLELE".into(), V::S(vf.ref_allele()));
+    }
+    if oc.uploaded_allele {
+        let u = vf.original_allele_string.clone().unwrap_or_else(|| if vf.allele_string.is_empty() { vf.class_so_term() } else { vf.allele_string.clone() });
+        h.insert("UPLOADED_ALLELE".into(), V::S(u));
+    }
+    if pick {
+        h.insert("PICK".into(), V::s("1"));
+    }
+    if oc.hgvsg {
+        let m = extra.hgvsg.get_or_insert_with(|| match ctx {
+            Some(c) => genomic::hgvs_genomic(vf, c.seq, &vf.chr),
+            None => HashMap::new(),
+        });
+        let all: Vec<&str> = vf.allele_string.split('/').collect();
+        let key = if all.len() > 2 { all.get(a.allele_number).copied() } else { all.get(1).copied() };
+        if let Some(g) = key.and_then(|k| m.get(k)) {
+            h.insert("HGVSg".into(), V::S(g.clone()));
+        }
+    }
+    if oc.spdi || oc.ga4gh_vrs {
+        let m = extra.spdi.get_or_insert_with(|| genomic::spdi_genomic(vf, &vf.chr));
+        if let Some(s) = m.get(&allele) {
+            if oc.spdi {
+                h.insert("SPDI".into(), V::S(s.clone()));
+            }
+            if oc.ga4gh_vrs {
+                if let Some(j) = genomic::ga4gh_vrs_from_spdi(s) {
+                    h.insert("GA4GH_VRS".into(), if oc.fmt == OutFmt::Json { V::Raw(j) } else { V::S(j) });
+                }
+            }
+        }
+    }
+    let (Some(ti), Some(ctx)) = (a.tr, ctx) else {
+        // IntergenicVariationAllele
+        if oc.shift_3prime && oc.shift_genomic {
+            if let Some(s) = &a.shift {
+                h.insert(
+                    "Location".into(),
+                    V::S(format!("{}:{}", vf.chr, format_coords(Some(vf.start + s.length), Some(vf.end + s.length)))),
+                );
+            }
+        }
+        return h;
+    };
+    let tr = &ctx.index.transcripts[ti];
+    // BaseTranscriptVariationAllele_to_output_hash
+    h.insert("Feature_type".into(), V::s("Transcript"));
+    let mut feat = tr.id.clone();
+    if oc.transcript_version && tr.version.is_some() && !ends_with_version(&feat) {
+        feat = format!("{}.{}", feat, tr.version.as_ref().unwrap());
+    }
+    h.insert("Feature".into(), V::S(feat));
+    if let Some(g) = &tr.gene_id {
+        let mut g = g.clone();
+        if oc.gene_version && tr.gene_version.is_some() && !ends_with_version(&g) {
+            g = format!("{}.{}", g, tr.gene_version.as_ref().unwrap());
+        }
+        h.insert("Gene".into(), V::S(g));
+    }
+    h.insert("STRAND".into(), V::S(tr.strand.to_string()));
+    if let Some(e) = &a.r.exon {
+        h.insert("EXON".into(), V::S(e.clone()));
+    }
+    if let Some(i) = &a.r.intron {
+        h.insert("INTRON".into(), V::S(i.clone()));
+    }
+    let cons_terms: Vec<String> = match h.get("Consequence") {
+        Some(V::L(l)) => l.clone(),
+        _ => vec![],
+    };
+    if cons_terms.iter().any(|t| t == "upstream_gene_variant" || t == "downstream_gene_variant") {
+        let d = [vf.start - tr.start, vf.start - tr.end, vf.end - tr.start, vf.end - tr.end].iter().map(|x| x.abs()).min().unwrap();
+        h.insert("DISTANCE".into(), V::S(d.to_string()));
+    }
+    if oc.symbol {
+        if let Some(s) = tr.symbol.as_ref().filter(|s| s.as_str() != "-") {
+            let s = if oc.fmt == OutFmt::Vcf && !oc.no_escape { escape_ws(s) } else { s.clone() };
+            h.insert("SYMBOL".into(), V::S(s));
+        }
+    }
+    if oc.ccds && !oc.vep_compat {
+        if let Some(c) = tr.ccds.as_ref().filter(|c| c.as_str() != "-") {
+            h.insert("CCDS".into(), V::S(c.clone()));
+        }
+    }
+    if oc.protein {
+        if let Some(p) = tr.coding.as_ref().and_then(|c| c.protein_id.clone()).filter(|p| p != "-") {
+            h.insert("ENSP".into(), V::S(p));
+        }
+    }
+    if oc.canonical && tr.canonical {
+        h.insert("CANONICAL".into(), V::s("YES"));
+    }
+    if oc.biotype && !tr.biotype.is_empty() {
+        h.insert("BIOTYPE".into(), V::S(tr.biotype.clone()));
+    }
+    h.insert("SOURCE".into(), V::S(tr.source.clone()));
+    let mut mane = Vec::new();
+    if oc.mane_select && tr.mane_select {
+        mane.push("MANE_Select".to_string());
+    }
+    if oc.mane_plus_clinical && tr.mane_plus_clinical {
+        mane.push("MANE_Plus_Clinical".to_string());
+    }
+    if !mane.is_empty() {
+        h.insert("MANE".into(), V::L(mane));
+    }
+    if oc.tsl {
+        if let Some(d) = tr.tsl.as_ref().and_then(|t| tsl_digits(&format!("tsl{t}"))) {
+            h.insert("TSL".into(), V::S(d.to_string()));
+        }
+    }
+    // TranscriptVariationAllele_to_output_hash
+    let shift_len = if oc.shift_3prime { a.shift.as_ref().map(|s| s.length).unwrap_or(0) } else { 0 };
+    if oc.shift_3prime && oc.shift_length {
+        h.insert("SHIFT_LENGTH".into(), V::S(shift_len.to_string()));
+    }
+    if oc.shift_genomic {
+        h.insert(
+            "Location".into(),
+            V::S(format!(
+                "{}:{}",
+                vf.chr,
+                format_coords(Some(vf.start + shift_len * tr.strand), Some(vf.end + shift_len * tr.strand))
+            )),
+        );
+    }
+    let sq = ctx.tr_seqs(ti);
+    if let Some(c) = &a.r.cdna_position {
+        let mut c = c.clone();
+        if oc.total_length {
+            c = format!("{}/{}", c, tr.length);
+        }
+        h.insert("cDNA_position".into(), V::S(c));
+    }
+    if let Some(x) = &a.r.amino_acids {
+        h.insert("Amino_acids".into(), V::S(x.clone()));
+    }
+    if let Some(x) = &a.r.codons {
+        h.insert("Codons".into(), V::S(x.clone()));
+    }
+    if let Some(c) = &a.r.cds_position {
+        let mut c = c.clone();
+        if oc.total_length && !sq.translateable.is_empty() {
+            c = format!("{}/{}", c, sq.translateable.len());
+        }
+        h.insert("CDS_position".into(), V::S(c));
+    }
+    if let Some(c) = &a.r.protein_position {
+        let mut c = c.clone();
+        if oc.total_length {
+            if let Some(p) = sq.peptide.as_ref().filter(|p| !p.is_empty()) {
+                c = format!("{}/{}", c, p.len());
+            }
+        }
+        h.insert("Protein_position".into(), V::S(c));
+    }
+    if let Some(x) = &a.r.hgvsc {
+        h.insert("HGVSc".into(), V::S(x.clone()));
+    }
+    if let Some(x) = &a.r.hgvsp {
+        h.insert("HGVSp".into(), V::S(x.clone()));
+    }
+    if let Some(o) = a.r.hgvs_offset {
+        h.insert("HGVS_OFFSET".into(), V::S(o.to_string()));
+    }
+    h
+}
+
+fn ends_with_version(id: &str) -> bool {
+    id.rsplit_once('.').is_some_and(|(_, v)| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn escape_ws(s: &str) -> String {
+    s.chars().map(|c| if c.is_whitespace() { "%20".to_string() } else { c.to_string() }).collect()
+}
+
+/// summary_only (--summary / --most_severe)
+pub fn summary_hash(mut h: Hash, sel: &[(&Ann, bool)], oc: &OutCfg, warn: &mut Vec<String>) -> Hash {
+    let mut ocs: Vec<Csq> = sel.iter().flat_map(|(a, _)| a.r.consequences.iter().copied()).collect();
+    ocs.sort_by_key(|c| c.rank());
+    if ocs.is_empty() {
+        warn.push("Unable to assign consequence type".into());
+        return h;
+    }
+    if oc.summary {
+        let mut seen = std::collections::HashSet::new();
+        let mut cons = Vec::new();
+        for c in &ocs {
+            let t = term(c, &oc.terms);
+            if seen.insert(t.clone()) {
+                cons.push(t);
+            }
+        }
+        h.insert("Consequence".into(), V::L(cons));
+    } else {
+        h.insert("Consequence".into(), V::L(vec![term(&ocs[0], &oc.terms)]));
+    }
+    h
+}
+
+/// All output hashes for one VF (get_all_output_hashes_by_VariationFeature).
+pub fn vf_output_hashes(
+    vf: &Vf,
+    va: &VfAnn,
+    oc: &OutCfg,
+    ctx: Option<&ChromCtx>,
+    base: Option<Hash>,
+    warn: &mut Vec<String>,
+    stats: Option<&mut crate::stats::Stats>,
+) -> Vec<Hash> {
+    let vfh = base.unwrap_or_else(|| vf_hash(vf, oc));
+    let sel = select_vfoas(vf, va, oc, ctx);
+    if let Some(st) = stats.as_deref() {
+        let _ = st;
+    }
+    let mut stats = stats;
+    if let Some(st) = stats.as_mut() {
+        st.log_vf(vf, &vfh);
+    }
+    if oc.summary || oc.most_severe {
+        return vec![summary_hash(vfh, &sel, oc, warn)];
+    }
+    let mut extra = VfExtra { hgvsg: None, spdi: None };
+    let mut out = Vec::with_capacity(sel.len());
+    for (a, pick) in sel {
+        let h = vfoa_hash(vfh.clone(), a, pick, vf, oc, ctx, &mut extra);
+        if let Some(st) = stats.as_mut() {
+            st.log_vfoa(a, &h, ctx);
+        }
+        out.push(h);
+    }
+    out
+}
+
+// ---------------------------------------------------------------- lines
+
+/// VEP_output::output_hash_to_line
+pub fn vep_line(h: &Hash, oc: &OutCfg) -> String {
+    let mut line: Vec<String> = DEFAULT_OUTPUT_COLS.iter().map(|c| h.get(*c).map(|v| v.join(",")).unwrap_or_else(|| "-".into())).collect();
+    let mut extra: Vec<(&String, &V)> = h.iter().filter(|(k, _)| !DEFAULT_OUTPUT_COLS.contains(&k.as_str())).collect();
+    extra.sort_by(|a, b| {
+        let oa = oc.field_order.get(a.0).copied().unwrap_or(100);
+        let ob = oc.field_order.get(b.0).copied().unwrap_or(100);
+        oa.cmp(&ob).then(a.0.cmp(b.0))
+    });
+    let e: Vec<String> = extra.iter().map(|(k, v)| format!("{}={}", k, v.join(",").replace(';', "%3B"))).collect();
+    line.push(if e.is_empty() { "-".into() } else { e.join(";") });
+    line.join("\t")
+}
+
+/// Tab::output_hash_to_line
+pub fn tab_line(h: &Hash, oc: &OutCfg) -> String {
+    oc.fields.iter().map(|c| h.get(c).map(|v| v.join(",")).unwrap_or_else(|| "-".into())).collect::<Vec<_>>().join("\t")
+}
+
+fn collapse_ws(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    let mut ws = false;
+    for ch in s.chars() {
+        if ch.is_whitespace() {
+            if !ws {
+                o.push('_');
+            }
+            ws = true;
+        } else {
+            o.push(ch);
+            ws = false;
+        }
+    }
+    o
+}
+
+/// VCF::output_hash_to_vcf_info_chunk
+pub fn vcf_chunk(h: &Hash, oc: &OutCfg, strand: i64) -> String {
+    let mut parts = Vec::with_capacity(oc.fields.len());
+    for col in &oc.fields {
+        let raw = h.get(col).map(|v| v.join("&"));
+        match raw {
+            Some(d) if !d.is_empty() && d != "0" => {
+                let mut d = d;
+                if col == "Allele" {
+                    if strand < 0 {
+                        d = revcomp(&d);
+                    }
+                } else if d == "-" {
+                    d = String::new();
+                }
+                d = d.replace(',', "&").replace(';', "%3B");
+                if d.bytes().any(|b| b.is_ascii_whitespace()) {
+                    d = collapse_ws(&d);
+                }
+                parts.push(d.replace('|', "&"));
+            }
+            Some(d) if d == "0" => parts.push(d),
+            _ => parts.push(String::new()),
+        }
+    }
+    parts.join("|")
+}
+
+// ---------------------------------------------------------------- JSON
+
+const JSON_RENAME: &[(&str, &str)] = &[
+    ("consequence", "consequence_terms"),
+    ("gene", "gene_id"),
+    ("allele", "variant_allele"),
+    ("symbol", "gene_symbol"),
+    ("symbol_source", "gene_symbol_source"),
+    ("overlapbp", "bp_overlap"),
+    ("overlappc", "percentage_overlap"),
+    ("refseq", "refseq_transcript_ids"),
+    ("ensp", "protein_id"),
+    ("chr", "seq_region_name"),
+    ("variation_name", "id"),
+    ("sv", "colocated_structural_variants"),
+    ("clinical_impact", "clinvar_somatic_classification"),
+];
+
+const NUMBERIFY_EXEMPT: &[&str] = &["seq_region_name", "id", "gene_id", "gene_symbol", "transcript_id", "SYMBOL"];
+
+fn v_to_j(v: &V) -> J {
+    match v {
+        V::S(s) => J::S(s.clone()),
+        V::L(l) => J::A(l.iter().map(|s| J::S(s.clone())).collect()),
+        V::Raw(r) => J::Raw(r.clone()),
+    }
+}
+
+/// is "\d+(/\d)?\d*" fully
+fn pos_like(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == 0 {
+        return false;
+    }
+    if i < b.len() && b[i] == b'/' {
+        if i + 1 < b.len() && b[i + 1].is_ascii_digit() {
+            i += 2;
+        } else {
+            return false;
+        }
+    }
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    i == b.len()
+}
+
+/// JSON::add_VariationFeatureOverlapAllele_info for one per-feature hash.
+fn json_vfoa(h: Hash) -> (String, Vec<String>, BTreeMap<String, J>) {
+    let mut m: BTreeMap<String, J> = BTreeMap::new();
+    let mut ftype = "intergenic".to_string();
+    for (key, v) in h {
+        let lk = key.to_lowercase();
+        if let V::S(s) = &v {
+            if key != "Allele" && lk != "used_ref" && lk != "given_ref" && s == "-" {
+                continue;
+            }
+        }
+        let v = match v {
+            V::S(s) if s == "YES" => V::S("1".into()),
+            x => x,
+        };
+        if key == "Feature_type" {
+            ftype = v.join(",").to_lowercase();
+            continue;
+        }
+        if let Some(ct) = key.strip_suffix("_position").or_else(|| key.strip_suffix("_Position")) {
+            if !ct.is_empty() && ct.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                let ct = ct.to_lowercase();
+                let s = v.join(",");
+                let mut it = s.splitn(3, '-');
+                let a = it.next().unwrap_or("").to_string();
+                let e = it.next().map(|x| x.to_string());
+                let e = match e {
+                    Some(x) if !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit()) => x,
+                    _ => a.clone(),
+                };
+                if pos_like(&a) {
+                    m.insert(format!("{ct}_start"), J::S(a));
+                }
+                if pos_like(&e) {
+                    m.insert(format!("{ct}_end"), J::S(e));
+                }
+                continue;
+            }
+        }
+        m.insert(lk, v_to_j(&v));
+    }
+    let ftype = ftype.replacen("feature", "_feature", 1);
+    for tool in ["sift", "polyphen"] {
+        if let Some(J::S(s)) = m.get(tool).cloned() {
+            let (pred, score) = split_pred_score(&s);
+            if let Some(p) = pred {
+                m.insert(format!("{tool}_prediction"), J::S(p));
+            }
+            if let Some(sc) = score {
+                m.insert(format!("{tool}_score"), J::S(sc));
+            }
+            m.remove(tool);
+        }
+    }
+    let cons: Vec<String> = match m.get("consequence") {
+        Some(J::A(a)) => a.iter().filter_map(|x| if let J::S(s) = x { Some(s.clone()) } else { None }).collect(),
+        _ => vec![],
+    };
+    let feat_key = format!("{}_id", ftype);
+    for (from, to) in JSON_RENAME.iter().copied().chain(std::iter::once(("feature", feat_key.as_str()))) {
+        if let Some(v) = m.remove(from) {
+            m.insert(to.to_string(), v);
+        }
+    }
+    (ftype, cons, m)
+}
+
+fn split_pred_score(s: &str) -> (Option<String>, Option<String>) {
+    // m/([a-z\_]+)?\(?([\d\.]+)?\)?/i
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() && (b[i].is_ascii_alphabetic() || b[i] == b'_') {
+        i += 1;
+    }
+    let pred = if i > 0 { Some(s[..i].to_string()) } else { None };
+    let mut j = i;
+    if j < b.len() && b[j] == b'(' {
+        j += 1;
+    }
+    let st = j;
+    while j < b.len() && (b[j].is_ascii_digit() || b[j] == b'.') {
+        j += 1;
+    }
+    let score = if j > st { Some(s[st..j].to_string()) } else { None };
+    (pred, score)
+}
+
+/// Build the JSON object for one VF (JSON::get_all_output_hashes_by_InputBuffer).
+pub fn json_record(vf: &Vf, hashes: Vec<Hash>, vfh: &Hash, oc: &OutCfg) -> J {
+    let mut m: BTreeMap<String, J> = BTreeMap::new();
+    if let Some(l) = &vf.line {
+        m.insert("input".into(), J::S(l.join(&oc.delimiter)));
+    }
+    if vf.vep_skip {
+        return J::O(m);
+    }
+    m.insert("id".into(), vf.variation_name.clone().map(J::S).unwrap_or(J::Null));
+    m.insert("seq_region_name".into(), J::S(vf.chr.clone()));
+    m.insert("start".into(), J::S(vf.start.to_string()));
+    m.insert("end".into(), J::S(vf.end.to_string()));
+    m.insert("strand".into(), J::S(vf.strand.to_string()));
+    let as_ = if vf.allele_string.is_empty() { vf.class_so_term() } else { vf.allele_string.clone() };
+    m.insert("allele_string".into(), J::S(as_));
+    m.insert("assembly_name".into(), oc.assembly.clone().map(J::S).unwrap_or(J::Null));
+    for (k, v) in vfh {
+        if k == "Uploaded_variation" || k == "Location" {
+            continue;
+        }
+        m.insert(k.to_lowercase(), v_to_j(v));
+    }
+    let mut all_cons: Vec<String> = Vec::new();
+    for h in hashes {
+        // per-feature hashes are built from an empty base hash
+        let h: Hash = h.into_iter().filter(|(k, _)| !vfh.contains_key(k) || k == "Consequence").collect();
+        let (ftype, cons, fm) = json_vfoa(h);
+        all_cons.extend(cons);
+        let key = format!("{ftype}_consequences");
+        match m.get_mut(&key) {
+            Some(J::A(a)) => a.push(J::O(fm)),
+            _ => {
+                m.insert(key, J::A(vec![J::O(fm)]));
+            }
+        }
+    }
+    for (from, to) in JSON_RENAME {
+        if let Some(v) = m.remove(*from) {
+            if !matches!(v, J::Null) {
+                m.insert(to.to_string(), v);
+            } else {
+                m.insert(from.to_string(), v);
+            }
+        }
+    }
+    let ms = all_cons
+        .iter()
+        .filter(|t| t.as_str() != "?")
+        .filter_map(|t| Csq::from_term(t).map(|c| (c.rank(), t.clone())).or(Some((u32::MAX, t.clone()))))
+        .min_by_key(|x| x.0)
+        .map(|x| x.1)
+        .unwrap_or_else(|| "?".into());
+    m.insert("most_severe_consequence".into(), J::S(ms));
+    let mut j = J::O(m);
+    j.numberify(NUMBERIFY_EXEMPT);
+    j
+}
+
+// ---------------------------------------------------------------- headers
+
+pub struct HeaderInfo {
+    pub time: String,
+    pub full_command: String,
+    pub input_headers: Vec<String>,
+    pub version_data: Vec<(String, String)>,
+}
+
+pub const VEP_VERSION: &str = "115.2";
+pub const API_VERSION: &str = "115";
+
+/// BaseTab::headers (vep and tab formats)
+pub fn tab_headers(oc: &OutCfg, info: &HeaderInfo) -> Vec<String> {
+    let mut h = vec![
+        format!("## ENSEMBL VARIANT EFFECT PREDICTOR v{VEP_VERSION}"),
+        format!("## Output produced at {}", info.time),
+        format!("## Using API version {API_VERSION}, DB version ?"),
+        format!("## vep-rs version {}", env!("CARGO_PKG_VERSION")),
+    ];
+    for (k, v) in &info.version_data {
+        h.push(format!("## {k} version {v}"));
+    }
+    let desc = |f: &str| field_description(f).map(|s| s.to_string());
+    let other: HashMap<&str, &str> = oc.custom_headers.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    h.push("## Column descriptions:".into());
+    match oc.fmt {
+        OutFmt::Tab => {
+            for f in &oc.fields {
+                let d = desc(f).or_else(|| other.get(f.as_str()).map(|s| s.to_string())).unwrap_or_else(|| "?".into());
+                h.push(format!("## {f} : {d}"));
+            }
+        }
+        _ => {
+            for f in DEFAULT_OUTPUT_COLS {
+                h.push(format!("## {} : {}", f, desc(f).unwrap_or_else(|| "?".into())));
+            }
+            h.push("## Extra column keys:".into());
+            for f in &oc.fields {
+                h.push(format!("## {} : {}", f, desc(f).unwrap_or_else(|| "?".into())));
+            }
+            for (a, b) in &oc.custom_headers {
+                h.push(format!("## {a} : {b}"));
+            }
+        }
+    }
+    h.push(format!("## VEP command-line: {}", info.full_command));
+    match oc.fmt {
+        OutFmt::Tab => h.push(format!("#{}", oc.fields.join("\t"))),
+        _ => {
+            let mut c: Vec<&str> = DEFAULT_OUTPUT_COLS.to_vec();
+            c.push("Extra");
+            h.push(format!("#{}", c.join("\t")));
+        }
+    }
+    h
+}
+
+/// VCF::headers
+pub fn vcf_headers(oc: &OutCfg, info: &HeaderInfo) -> Vec<String> {
+    let mut headers: Vec<String> = Vec::new();
+    let col_heading;
+    if !info.input_headers.is_empty() {
+        if !info.input_headers.iter().any(|l| l.to_lowercase().starts_with("##fileformat=vcfv4")) {
+            headers.push("##fileformat=VCFv4.1".into());
+        }
+        let pat = format!("id={},", oc.vcf_info_field.to_lowercase());
+        for l in &info.input_headers {
+            if oc.keep_csq || !(l.to_lowercase().contains(&pat) || l.starts_with("##VEP")) {
+                headers.push(l.clone());
+            }
+        }
+        col_heading = headers.pop().unwrap_or_default();
+    } else {
+        headers.push("##fileformat=VCFv4.1".into());
+        col_heading = format!("#{}", ["CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO"].join("\t"));
+    }
+    let mut v = format!("##VEP=\"v{VEP_VERSION}\" API=\"v{API_VERSION}\" time=\"{}\" vep-rs={}", info.time, env!("CARGO_PKG_VERSION"));
+    for (k, val) in &info.version_data {
+        v.push_str(&format!(" {k}=\"{val}\""));
+    }
+    headers.push(v);
+    headers.push(format!(
+        "##INFO=<ID={},Number=.,Type=String,Description=\"Consequence annotations from Ensembl VEP. Format: {}\">",
+        oc.vcf_info_field,
+        oc.fields.join("|")
+    ));
+    for (a, b) in &oc.custom_headers {
+        headers.push(format!("##INFO=<ID={a},Number=.,Type=String,Description=\"{b}\">"));
+    }
+    headers.push(format!("##VEP-command-line='{}'", info.full_command));
+    headers.push(col_heading);
+    headers
+}
+
+/// The VCF output line for one VF.
+pub fn vcf_line(vf: &Vf, hashes: &[Hash], oc: &OutCfg, chrom: Option<&[u8]>) -> String {
+    let mut line: Vec<String> = match (&vf.line, oc.input_is_vcf) {
+        (Some(l), true) => l.clone(),
+        _ => genomic::to_vcf_record(vf, chrom),
+    };
+    while line.len() < 8 {
+        line.push(".".into());
+    }
+    let field = &oc.vcf_info_field;
+    if line[7] == "." {
+        line[7] = String::new();
+    }
+    if !oc.keep_csq {
+        line[7] = strip_info_field(&line[7], field);
+    }
+    let chunks: Vec<String> = if vf.vep_skip { vec![] } else { hashes.iter().map(|h| vcf_chunk(h, oc, vf.strand)).collect() };
+    if !chunks.is_empty() {
+        if !line[7].is_empty() {
+            line[7].push(';');
+        }
+        line[7].push_str(&format!("{}={}", field, chunks.join(",")));
+    } else if line[7].is_empty() {
+        line[7] = ".".into();
+    }
+    line.join("\t")
+}
+
+/// `s/(^|\;)$fieldname\=\S+?(\;\S|$)/$2/; s/^\;//`
+fn strip_info_field(info: &str, field: &str) -> String {
+    let pat = format!("{field}=");
+    let b = info.as_bytes();
+    let mut pos = None;
+    let mut i = 0;
+    while let Some(off) = info[i..].find(&pat) {
+        let p = i + off;
+        if p == 0 || b[p - 1] == b';' {
+            pos = Some(p);
+            break;
+        }
+        i = p + 1;
+    }
+    let Some(p) = pos else { return info.to_string() };
+    // need at least one non-space char after '='
+    let vstart = p + pat.len();
+    if vstart >= b.len() || b[vstart].is_ascii_whitespace() {
+        return info.to_string();
+    }
+    let lead = if p > 0 { p - 1 } else { 0 };
+    // minimal \S+? then (;\S|$)
+    let mut j = vstart + 1;
+    let mut end = None;
+    while j <= b.len() {
+        if j == b.len() {
+            end = Some((j, String::new()));
+            break;
+        }
+        if b[j].is_ascii_whitespace() {
+            break;
+        }
+        if b[j] == b';' && j + 1 < b.len() && !b[j + 1].is_ascii_whitespace() {
+            end = Some((j + 2, info[j..j + 2].to_string()));
+            break;
+        }
+        j += 1;
+    }
+    let Some((e, keep)) = end else { return info.to_string() };
+    let mut out = String::new();
+    out.push_str(&info[..lead.min(p)]);
+    if p > 0 {
+        // the ';' before the field is consumed by the match
+    }
+    out.push_str(&keep);
+    out.push_str(&info[e..]);
+    if let Some(s) = out.strip_prefix(';') {
+        s.to_string()
+    } else {
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_csq() {
+        assert_eq!(strip_info_field("A=1;CSQ=xx;B=2", "CSQ"), "A=1;B=2");
+        assert_eq!(strip_info_field("CSQ=xx;B=2", "CSQ"), "B=2");
+        assert_eq!(strip_info_field("A=1;CSQ=xx", "CSQ"), "A=1");
+        assert_eq!(strip_info_field("A=1", "CSQ"), "A=1");
+        assert_eq!(strip_info_field("XCSQ=1", "CSQ"), "XCSQ=1");
+    }
+
+    #[test]
+    fn positions() {
+        assert!(pos_like("12"));
+        assert!(pos_like("12/345"));
+        assert!(!pos_like("?"));
+        assert!(!pos_like(""));
+    }
+}

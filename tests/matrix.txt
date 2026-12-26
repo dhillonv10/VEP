@@ -1,0 +1,32 @@
+# name | input | extra VEP arguments  (base: --gff GFF --fasta FASTA --force_overwrite)
+tab_default        | mixed21.vcf | --no_stats
+tab_everything_gff | mixed21.vcf | --no_stats --hgvs --hgvsg --symbol --canonical --biotype --numbers --mane --protein --variant_class --tsl --ccds --total_length --allele_number --show_ref_allele --uploaded_allele --ambiguity --spdi --transcript_version --gene_version --shift_length
+vcf_flags          | mixed21.vcf | --no_stats --vcf --hgvs --hgvsg --symbol --numbers --total_length --allele_number --show_ref_allele --uploaded_allele --ambiguity --spdi --variant_class --minimal
+json_all           | mixed21.vcf | --no_stats --json --hgvs --hgvsg --symbol --canonical --biotype --numbers --mane --protein --variant_class --tsl --ccds --allele_number --spdi --ambiguity
+pick               | mixed21.vcf | --no_stats --pick --symbol --canonical --biotype --mane --tsl
+pick_allele        | mixed21.vcf | --no_stats --pick_allele --symbol --canonical --biotype
+per_gene           | mixed21.vcf | --no_stats --per_gene --symbol --canonical --biotype
+pick_allele_gene   | mixed21.vcf | --no_stats --pick_allele_gene --symbol --canonical
+flag_pick          | mixed21.vcf | --no_stats --flag_pick --symbol --canonical --biotype
+flag_pick_allele   | mixed21.vcf | --no_stats --flag_pick_allele --symbol
+flag_pick_ag       | mixed21.vcf | --no_stats --flag_pick_allele_gene --symbol
+pick_order         | mixed21.vcf | --no_stats --pick --pick_order biotype,length,rank,canonical --symbol --biotype
+most_severe        | mixed21.vcf | --no_stats --most_severe
+summary            | mixed21.vcf | --no_stats --summary
+coding_only        | mixed21.vcf | --no_stats --coding_only --symbol
+no_intergenic      | mixed21.vcf | --no_stats --no_intergenic --distance 1000
+distance2          | mixed21.vcf | --no_stats --distance 200,3000
+shift3             | mixed21.vcf | --no_stats --shift_3prime 1 --shift_genomic 1 --shift_length --hgvs --hgvsg
+shift_hgvs0        | mixed21.vcf | --no_stats --shift_hgvs 0 --hgvs
+individual         | mixed21.vcf | --no_stats --individual all --symbol
+individual_zyg     | mixed21.vcf | --no_stats --vcf --individual_zyg all --symbol
+process_ref_homs   | mixed21.vcf | --no_stats --individual all --process_ref_homs
+terms_display      | mixed21.vcf | --no_stats --terms display --vcf
+terms_ncbi         | mixed21.vcf | --no_stats --terms NCBI
+fields_tab         | mixed21.vcf | --no_stats --tab --fields Uploaded_variation,Location,Allele,Gene,Consequence,IMPACT,SYMBOL,HGVSc --symbol --hgvs
+fields_vcf         | mixed21.vcf | --no_stats --vcf --fields Allele,Consequence,Feature,SYMBOL,HGVSc --symbol --hgvs --vcf_info_field ANN
+keep_csq           | mixed21.vcf | --no_stats --vcf --keep_csq --no_escape --hgvs
+check_ref          | mixed21.vcf | --no_stats --check_ref --dont_skip
+biotype_filters    | mixed21.vcf | --no_stats --gencode_basic --symbol --biotype
+stats_text         | mixed21.vcf | --stats_text --stats_file STATSFILE
+stats_html         | mixed21.vcf | --stats_file STATSFILE
