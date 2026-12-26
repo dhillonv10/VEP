@@ -304,3 +304,40 @@ mod tests {
         assert_eq!(psubstr_replace("ABCDE", 1, 2, "").unwrap(), "ADE");
     }
 }
+
+/// Bio::Tools::CodonTable::revtranslate for a one-letter amino acid (or
+/// a three-letter code): the codons coding it, lower case, in the
+/// table's TCAG order.
+pub fn revtranslate(id: u8, aa: &str) -> Vec<String> {
+    let mut v = aa.to_string();
+    if v.chars().count() == 3 {
+        let l = v.to_ascii_lowercase();
+        let t: String = l[..1].to_ascii_uppercase() + &l[1..];
+        let Some(one) = (1..=26u8).map(|i| (b'A' + i - 1) as char).chain(['*']).find(|&c| three_letter(c) == t) else { return vec![] };
+        v = one.to_string();
+    }
+    if v.chars().count() != 1 {
+        return vec![];
+    }
+    let c = v.chars().next().unwrap();
+    if !(c.is_ascii_uppercase() || c == '*') {
+        return vec![];
+    }
+    let aas: Vec<u8> = match c {
+        'B' => vec![b'D', b'N'],
+        'J' => vec![b'I', b'L'],
+        'Z' => vec![b'E', b'Q'],
+        x => vec![x as u8],
+    };
+    let t = table(id);
+    let nucs = [b't', b'c', b'a', b'g'];
+    let mut out = Vec::new();
+    for a in aas {
+        for (i, &x) in t.iter().enumerate() {
+            if x == a {
+                out.push(String::from_utf8(vec![nucs[i / 16], nucs[(i / 4) % 4], nucs[i % 4]]).unwrap());
+            }
+        }
+    }
+    out
+}

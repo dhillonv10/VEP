@@ -26,6 +26,10 @@ impl std::fmt::Debug for DbMode {
 const VAR_COLS: &[&str] = &["variation_name", "failed", "somatic", "start", "end", "allele_string", "strand", "clin_sig", "phenotype_or_disease"];
 
 pub struct DbMode {
+    /// the variation adaptor's include_failed_variations: the ID and CAid
+    /// parsers set it and restore it only on success, so after a lookup
+    /// that warns it stays on (for the API's queries: --check_svs)
+    pub include_failed: std::sync::atomic::AtomicBool,
     pub core: Core,
     pub var: Option<Arc<dyn Db>>,
     /// the host named in the output header ("Connected to X on HOST")
@@ -44,6 +48,8 @@ pub struct DbMode {
     phenotype_attrib_id: i64,
     clinvar_source: Option<i64>,
     var_regions: Mutex<VecDeque<((String, i64), Arc<Vec<Existing>>)>>,
+    /// regions built for input parsers' transcript lookups
+    tr_regions: Mutex<VecDeque<((String, i64), Arc<Vec<crate::transcript::Transcript>>)>>,
     /// source versions for the header (Database::Transcript/Variation info)
     pub version_data: Vec<(String, String)>,
 }
@@ -168,6 +174,7 @@ impl DbMode {
             no_prefetch: cfg.on("no_prefetch"),
         };
         let mut d = DbMode {
+            include_failed: Default::default(),
             core,
             var: var_db,
             host,
@@ -183,6 +190,7 @@ impl DbMode {
             phenotype_attrib_id: 0,
             clinvar_source: None,
             var_regions: Mutex::new(VecDeque::new()),
+            tr_regions: Mutex::new(VecDeque::new()),
             version_data: Vec::new(),
         };
         d.load_variation_meta()?;
@@ -557,7 +565,7 @@ impl DbMode {
             return Ok(if out.is_empty() { IdLookup::NoMappings } else { IdLookup::Found(out) });
         }
         // StructuralVariationAdaptor::fetch_by_name
-        let svid = one("SELECT structural_variation_id FROM structural_variation WHERE variation_name = ?", Val::Text(id.into())).unwrap_or(None);
+        let svid = one("SELECT structural_variation_id FROM structural_variation WHERE variation_name = ? AND is_evidence = 0", Val::Text(id.into())).unwrap_or(None);
         let Some(svid) = svid else { return Ok(IdLookup::NoVariant) };
         let rows = v.query(
             &format!(
@@ -590,5 +598,134 @@ impl DbMode {
             });
         }
         Ok(if out.is_empty() { IdLookup::NoMappings } else { IdLookup::Found(out) })
+    }
+}
+
+impl DbMode {
+    /// A transcript as database mode builds it, by transcript_id.
+    pub fn transcript_by_dbid(&self, id: i64) -> Result<Option<crate::transcript::Transcript>, String> {
+        let Some((chr, start)) = self.core.transcript_location(id)? else { return Ok(None) };
+        let key = (chr.clone(), (start - 1).max(0) / REGION_SIZE);
+        let cached = self.tr_regions.lock().unwrap().iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone());
+        let trs = match cached {
+            Some(t) => t,
+            None => {
+                let pheno = |g: &str| self.pheno_genes.contains(g);
+                let t = Arc::new(self.core.region_transcripts(&chr, key.1, REGION_SIZE, &self.opts, &pheno)?);
+                let mut c = self.tr_regions.lock().unwrap();
+                c.push_back((key, t.clone()));
+                if c.len() > 10 {
+                    c.pop_front();
+                }
+                t
+            }
+        };
+        Ok(trs.iter().find(|t| t.cache.as_ref().is_some_and(|c| c.db_id == id)).cloned())
+    }
+}
+
+impl DbMode {
+    /// VariationFeatureAdaptor::fetch_all_by_caid (failed variants
+    /// included). Err: the message of the exception it throws.
+    pub fn lookup_caid(&self, caid: &str) -> Result<Vec<crate::variant::Vf>, String> {
+        if caid.is_empty() {
+            return Err("No CAid provided. Expected CAid with format CA\\d{1,} e.g. CA127784".into());
+        }
+        if !caid.strip_prefix("CA").is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())) {
+            return Err("CAid has an invalid format. Expected format CA\\d{1,} e.g. CA127784".into());
+        }
+        let Some(v) = self.var.clone() else { return Ok(vec![]) };
+        let syns = v.query(
+            &format!("SELECT variation_id, hgvs_genomic FROM allele_synonym WHERE name = ?{}", v.natural_order("allele_synonym")),
+            &[Val::Text(caid.into())],
+        )?;
+        let mut out = Vec::new();
+        for s in syns {
+            let want = s[1].text().unwrap_or_default();
+            let rows = v.query(
+                &format!(
+                    "SELECT vf.seq_region_id, vf.seq_region_start, vf.seq_region_end, vf.seq_region_strand, vf.allele_string \
+                     FROM variation_feature vf JOIN source s ON vf.source_id = s.source_id WHERE vf.variation_id = ?{}",
+                    v.natural_order("vf")
+                ),
+                &[Val::Int(i(&s[0]))],
+            )?;
+            for r in rows {
+                let Some(chr) = self.sr_name(i(&r[0])) else { continue };
+                let Some(seq) = self.core.chrom_seq(&chr) else { continue };
+                let ref_name = self.core.refseq_genomic_name(&chr)?.unwrap_or_else(|| chr.clone());
+                let mut vf = crate::variant::Vf {
+                    chr,
+                    start: i(&r[1]),
+                    end: i(&r[2]),
+                    strand: i(&r[3]),
+                    allele_string: r[4].text().unwrap_or_default(),
+                    variation_name: Some(caid.to_string()),
+                    line: Some(vec![caid.to_string()]),
+                    ..Default::default()
+                };
+                let hg = crate::genomic::hgvs_genomic(&vf, &seq, &ref_name, true);
+                // the alleles in allele-string order (Perl: hash order)
+                let alts: Vec<String> = vf.allele_string.split('/').skip(1).map(str::to_string).collect();
+                if let Some(a) = alts.iter().find(|a| hg.get(*a).is_some_and(|h| *h == want)) {
+                    let r0 = vf.allele_string.split('/').next().unwrap_or("").to_string();
+                    vf.allele_string = format!("{r0}/{a}");
+                    out.push(vf);
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// A structural variation feature as AnnotationSource::Database::
+/// StructuralVariation keeps it.
+#[derive(Clone, Debug)]
+pub struct DbSvf {
+    pub id: i64,
+    pub start: i64,
+    pub end: i64,
+    pub name: String,
+}
+
+impl DbMode {
+    /// StructuralVariationFeatureAdaptor::fetch_all_by_Slice over one
+    /// cache region: germline, not CNV probes, not supporting evidence,
+    /// not failed.
+    pub fn region_svs(&self, chr: &str, region: i64) -> Result<Vec<DbSvf>, String> {
+        let Some(v) = self.var.clone() else { return Ok(vec![]) };
+        let Some(sr) = self.var_region_id(chr) else { return Ok(vec![]) };
+        // BaseFeatureAdaptor::_get_by_Slice queries only the coordinate
+        // systems meta_coord lists for the table
+        let mc = v.query("SELECT max_length FROM meta_coord WHERE table_name = 'structural_variation_feature'", &[])?;
+        if mc.is_empty() {
+            return Ok(vec![]);
+        }
+        let len = self.core.region(chr).map(|r| r.length).unwrap_or(i64::MAX);
+        let (s, e) = ((region * REGION_SIZE + 1).max(1), ((region + 1) * REGION_SIZE).min(len));
+        let probe = v
+            .query("SELECT a.attrib_id FROM attrib a JOIN attrib_type t ON t.attrib_type_id = a.attrib_type_id WHERE t.code = 'SO_term' AND a.value = 'probe'", &[])?
+            .first()
+            .and_then(|r| r[0].int())
+            .unwrap_or(-1);
+        let rows = v.query(
+            &format!(
+                "SELECT svf.structural_variation_feature_id, svf.seq_region_start, svf.seq_region_end, svf.variation_name \
+                 FROM structural_variation_feature svf JOIN source s ON svf.source_id = s.source_id \
+                 LEFT JOIN failed_structural_variation fsv ON fsv.structural_variation_id = svf.structural_variation_id \
+                 WHERE {}svf.somatic = 0 AND svf.class_attrib_id != ? AND svf.is_evidence = 0 \
+                 AND svf.seq_region_id = ? AND svf.seq_region_start <= ? AND svf.seq_region_end >= ?{}",
+                if self.include_failed.load(std::sync::atomic::Ordering::Relaxed) { "" } else { "fsv.structural_variation_id IS NULL AND " },
+                v.order_by("svf.seq_region_start, svf.structural_variation_feature_id")
+            ),
+            &[Val::Int(probe), Val::Int(sr), Val::Int(e), Val::Int(s)],
+        )?;
+        Ok(rows.iter().map(|r| DbSvf { id: i(&r[0]), start: i(&r[1]), end: i(&r[2]), name: r[3].text().unwrap_or_default() }).collect())
+    }
+}
+
+impl DbMode {
+    pub fn has_variation(&self) -> bool {
+        self.var.is_some()
     }
 }

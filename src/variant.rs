@@ -77,6 +77,8 @@ pub struct Vf {
     pub split_class: Option<String>,
     /// Co-located known variants (`--check_existing`), None when not looked up.
     pub existing: Option<Vec<std::sync::Arc<crate::colocated::Existing>>>,
+    /// --check_svs: names of the structural variants overlapping it
+    pub overlapping_svs: std::collections::BTreeSet<String>,
     /// --check_frequency: (population label, [(alt, frequency used)])
     pub freq_check: Option<(String, Vec<(String, String)>)>,
     /// --check_frequency changed the allele string after the transcript

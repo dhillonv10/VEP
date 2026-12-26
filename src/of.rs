@@ -1145,6 +1145,9 @@ pub fn vf_hash(vf: &Vf, oc: &OutCfg) -> Hash {
     };
     h.insert("Uploaded_variation".into(), V::S(uploaded));
     h.insert("Location".into(), V::S(format!("{}:{}", vf.chr, format_coords(Some(vf.start), Some(vf.end)))));
+    if !vf.overlapping_svs.is_empty() {
+        h.insert("SV".into(), V::L(vf.overlapping_svs.iter().cloned().collect()));
+    }
     if oc.variant_class {
         h.insert("VARIANT_CLASS".into(), V::S(so.clone()));
     }

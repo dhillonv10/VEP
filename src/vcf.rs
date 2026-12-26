@@ -289,6 +289,9 @@ pub struct InputParser {
     pub id_db: Option<IdDb>,
     /// ID, SPDI, HGVS and CAid input: the Ensembl databases
     pub db: Option<std::sync::Arc<crate::dbmode::DbMode>>,
+    ambiguous_hgvs: bool,
+    lookup_ref: bool,
+    max_sv_size: i64,
 }
 
 /// LocalID's redefinition of Parser::ID: its file (None when the plugin
@@ -333,6 +336,9 @@ impl InputParser {
             next_record_id: 0,
             id_db: None,
             db: None,
+            ambiguous_hgvs: cfg.on("ambiguous_hgvs"),
+            lookup_ref: cfg.on("lookup_ref"),
+            max_sv_size: cfg.s("max_sv_size").map(|s| crate::perl::num(s) as i64).filter(|&n| n != 0).unwrap_or(10_000_000),
         }
     }
 
@@ -365,6 +371,8 @@ impl InputParser {
             Format::Id if self.id_db.is_some() => self.parse_local_id(line, w)?,
             Format::Id if self.db.is_some() => self.parse_db_id(line, w)?,
             Format::Spdi if self.db.is_some() => self.parse_spdi(line, w),
+            Format::Hgvs if self.db.is_some() => self.parse_hgvs(line, w),
+            Format::Caid if self.db.is_some() => self.parse_caid(line, w)?,
             _ => vec![],
         };
         for v in out.iter_mut() {
@@ -447,10 +455,12 @@ impl InputParser {
         match db.lookup_id(&id)? {
             crate::dbmode::IdLookup::Found(vfs) => Ok(post_process(vfs, self.minimal)),
             crate::dbmode::IdLookup::NoVariant => {
+                db.include_failed.store(true, std::sync::atomic::Ordering::Relaxed);
                 w.msgs.push(format!("WARNING: No variant found with ID '{id}'"));
                 Ok(vec![])
             }
             crate::dbmode::IdLookup::NoMappings => {
+                db.include_failed.store(true, std::sync::atomic::Ordering::Relaxed);
                 w.msgs.push(format!("WARNING: No mappings found for variant '{id}'"));
                 Ok(vec![])
             }
@@ -468,6 +478,57 @@ impl InputParser {
                     "WARNING: Unable to parse SPDI notation '{spdi}'\n{}",
                     crate::dbinput::exception(&msg, &["Bio::EnsEMBL::Variation::DBSQL::VariationFeatureAdaptor::fetch_by_spdi_notation"])
                 ));
+                vec![]
+            }
+        }
+    }
+
+    /// Parser::CAID: a failed lookup dies, as Perl's does.
+    fn parse_caid(&mut self, line: &str, w: &mut Warn) -> Result<Vec<Vf>, String> {
+        let caid: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+        let db = self.db.clone().expect("db");
+        let vfs = db.lookup_caid(&caid).map_err(|m| crate::dbinput::exception(&m, &["Bio::EnsEMBL::Variation::DBSQL::VariationFeatureAdaptor::fetch_all_by_caid"]).trim_start_matches('\n').to_string())?;
+        if vfs.is_empty() {
+            db.include_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+            w.msgs.push(format!("WARNING: No variants found for CAid '{caid}'"));
+            return Ok(vec![]);
+        }
+        Ok(post_process(vfs, self.minimal))
+    }
+
+    /// Parser::HGVS
+    fn parse_hgvs(&mut self, line: &str, w: &mut Warn) -> Vec<Vf> {
+        let hgvs: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+        if hgvs.contains(['[', ']']) {
+            w.msgs.push(format!("WARNING: Unable to parse HGVS notation '{hgvs}'\n"));
+            return vec![];
+        }
+        let db = self.db.clone().expect("db");
+        let max = self.max_sv_size;
+        match crate::dbinput::hgvs(&db, &hgvs, self.ambiguous_hgvs, self.lookup_ref, max) {
+            Ok(mut vfs) if !vfs.is_empty() => {
+                if regex::Regex::new(r":[cnp]\.").unwrap().is_match(&hgvs) && !regex::Regex::new(r"^(ENS|[NX][CGMRP]_|LRG_)").unwrap().is_match(&hgvs) {
+                    let r = hgvs.split(':').next().unwrap_or("");
+                    w.msgs.push(format!(
+                        "WARNING: Possible invalid use of gene or protein identifier '{r}' as HGVS reference; {}",
+                        if self.ambiguous_hgvs { format!("{hgvs} may resolve to multiple genomic locations") } else { "most likely transcript will be selected".to_string() }
+                    ));
+                }
+                for v in vfs.iter_mut() {
+                    v.variation_name = Some(hgvs.clone());
+                    v.line = Some(vec![hgvs.clone()]);
+                }
+                post_process(vfs, self.minimal)
+            }
+            Ok(_) => vec![],
+            Err(e) => {
+                let size = format!("Region requested must be smaller than {max}");
+                let detail = if matches!(&e, crate::dbinput::HgvsErr::Throw(m) if *m == size) {
+                    format!("MSG: {size}. This value can be adjusted with --max_sv_size.")
+                } else {
+                    e.text()
+                };
+                w.msgs.push(format!("WARNING: Unable to parse HGVS notation '{hgvs}'\n{detail}"));
                 vec![]
             }
         }

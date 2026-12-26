@@ -50,6 +50,8 @@ pub fn default_tables(group: &str) -> Option<&'static [&'static str]> {
         "study", "submitter", "submitter_handle", "subsnp_handle", "subsnp_map", "variation_genename", "variation_hgvs",
         // SIFT and PolyPhen (--sift, --polyphen)
         "protein_function_predictions", "translation_md5",
+        // CAid input (--format caid)
+        "allele_synonym",
     ];
     match group {
         "core" | "otherfeatures" | "cdna" | "rnaseq" => Some(CORE),
@@ -842,6 +844,12 @@ fn build(m: &mut Manifest, path: &Path, old: Option<&Path>, quiet: bool) -> Resu
                 let _ = conn.execute(&format!("DROP TABLE IF EXISTS \"{n}\""), []);
             }
         }
+    }
+    // table statistics, so SQLite plans the API's joins (xref lookups by
+    // name, above all) as MySQL would
+    if reloaded || !conn.query_row("SELECT count(*) FROM sqlite_master WHERE name = 'sqlite_stat1'", [], |r| r.get::<_, i64>(0)).is_ok_and(|n| n > 0) {
+        say(quiet, "  analysing tables");
+        conn.execute_batch("ANALYZE").map_err(|e| e.to_string())?;
     }
     m.built_at = now();
     m.checked_at = now();

@@ -18,7 +18,8 @@ T = os.path.join(ROOT, "testdata/truth/matrix")
 R = os.path.join(ROOT, "testdata/rs/matrix")
 
 # outputs whose per-variant line order is Perl-hash-order random
-UNORDERED = {"pick_allele", "per_gene", "pick_allele_gene", "individual", "individual_zyg", "process_ref_homs"}
+# (--ambiguous_hgvs: the protein changes one notation can mean)
+UNORDERED = {"pick_allele", "per_gene", "pick_allele_gene", "individual", "individual_zyg", "process_ref_homs", "db_hgvs_amb"}
 
 DROP = re.compile(
     r"^(## Output produced at|## Using API version|## VEP command-line|##VEP-command-line|##VEP=|"
@@ -248,8 +249,29 @@ def warnings(path):
     if not os.path.exists(path):
         return Counter()
     with open(path) as f:
-        # Perl's @INC list in plugin load failures is install-specific
-        c = Counter(re.sub(r" \(@INC contains: .*", "", l.rstrip("\n")) for l in f if "Parent entries" not in l)
+        lines = [l.rstrip("\n") for l in f if "Parent entries" not in l]
+    # VEP's HGVS/SPDI parsers try the core then the otherfeatures adaptors
+    # (the core again when there is none) and print each distinct error,
+    # joined by a newline: the same exception twice when the clock ticked
+    # between the tries
+    lines = [l for l in lines if not l.startswith("Date (localtime)")]
+    out, i = [], 0
+    while i < len(lines):
+        out.append(lines[i])
+        if lines[i].startswith("WARNING: "):
+            j = i + 1
+            while j < len(lines) and not lines[j].startswith("WARNING: "):
+                j += 1
+            body = lines[i + 1:j]
+            n = len(body)
+            if n > 1 and n % 2 == 1 and body[n // 2] == "" and body[:n // 2] == body[n // 2 + 1:]:
+                body = body[:n // 2]
+            out.extend(body)
+            i = j
+            continue
+        i += 1
+    # Perl's @INC list in plugin load failures is install-specific
+    c = Counter(re.sub(r" \(@INC contains: .*", "", l) for l in out)
     # Perl appends the source location to a die message without a newline
     perl_loc = re.compile(r" at \S+\.p[lm] line \d+(, <\S+> line \d+)?\.$")
     c = Counter({perl_loc.sub("", k): v for k, v in c.items()})

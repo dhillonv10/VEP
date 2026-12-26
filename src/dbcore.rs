@@ -671,3 +671,168 @@ fn apply_edits(s: &mut String, edits: &[SeqEdit]) {
         }
     }
 }
+
+/// DBEntryAdaptor::_type_by_external_id: how a name is compared.
+fn extid_cmp(name: &str) -> Option<(&'static str, String)> {
+    if name.contains(['_', '%', '[']) {
+        let b = name.as_bytes();
+        if b.first() == Some(&b'%') || (b.len() > 1 && b[1] == b'%') {
+            // "too vague"
+            return None;
+        }
+        let mut n = name.to_string();
+        if b.len() > 2 && b[2] == b'_' && b[0].is_ascii_alphanumeric() && b[1].is_ascii_alphanumeric() {
+            n.insert(2, '\\');
+        }
+        Some(("LIKE", n))
+    } else {
+        Some(("=", name.to_string()))
+    }
+}
+
+impl Core {
+    /// TranscriptAdaptor::fetch_by_stable_id (with its stable_id.version
+    /// fallback): a transcript_id.
+    pub fn transcript_id_by_stable_id(&self, id: &str) -> Result<Option<i64>, String> {
+        let r = self.db.query("SELECT transcript_id FROM transcript WHERE stable_id = ? AND is_current = 1", &[Val::Text(id.into())])?;
+        if let Some(r) = r.first() {
+            return Ok(r[0].int());
+        }
+        if let Some((s, v)) = id.rsplit_once('.') {
+            if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) {
+                let r = self.db.query(
+                    "SELECT transcript_id FROM transcript WHERE stable_id = ? AND version = ? AND is_current = 1",
+                    &[Val::Text(s.into()), Val::Int(v.parse().unwrap_or(0))],
+                )?;
+                return Ok(r.first().and_then(|r| r[0].int()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// TranscriptAdaptor::fetch_by_translation_stable_id
+    pub fn transcript_id_by_translation_stable_id(&self, id: &str) -> Result<Option<i64>, String> {
+        let q = "SELECT t.transcript_id FROM translation tl, transcript t WHERE tl.stable_id = ? AND tl.transcript_id = t.transcript_id AND t.is_current = 1";
+        let r = self.db.query(q, &[Val::Text(id.into())])?;
+        if let Some(r) = r.first() {
+            return Ok(r[0].int());
+        }
+        if let Some((s, v)) = id.rsplit_once('.') {
+            if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) {
+                let r = self.db.query(&format!("{q} AND tl.version = ?"), &[Val::Text(s.into()), Val::Int(v.parse().unwrap_or(0))])?;
+                return Ok(r.first().and_then(|r| r[0].int()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// DBEntryAdaptor::_type_by_external_id: ids of `extra` (transcript or
+    /// gene; None: the object itself) whose `ens_type` object has an xref
+    /// with that accession, label or synonym.
+    fn type_by_external_id(&self, name: &str, ens_type: &str, extra: Option<&str>, db_name: Option<&str>) -> Result<Vec<i64>, String> {
+        let Some((op, pat)) = extid_cmp(name) else { return Ok(vec![]) };
+        let (from, wher, id_sql);
+        match (ens_type, extra) {
+            ("Translation", Some(x)) => {
+                from = "transcript t, translation tl, ".to_string();
+                wher = "t.transcript_id = tl.transcript_id AND tl.translation_id = oxr.ensembl_id AND t.is_current = 1 AND ".to_string();
+                id_sql = format!("t.{x}_id");
+            }
+            ("Transcript", Some(x)) => {
+                from = "transcript t, ".to_string();
+                wher = "t.transcript_id = oxr.ensembl_id AND t.is_current = 1 AND ".to_string();
+                id_sql = format!("t.{x}_id");
+            }
+            ("Gene", _) => {
+                from = "gene g, ".to_string();
+                wher = "g.gene_id = oxr.ensembl_id AND g.is_current = 1 AND ".to_string();
+                id_sql = "oxr.ensembl_id".to_string();
+            }
+            ("Transcript", None) => {
+                from = "transcript t, ".to_string();
+                wher = "t.transcript_id = oxr.ensembl_id AND t.is_current = 1 AND ".to_string();
+                id_sql = "oxr.ensembl_id".to_string();
+            }
+            _ => {
+                from = "translation tl, transcript t, ".to_string();
+                wher = "t.transcript_id = tl.transcript_id AND tl.translation_id = oxr.ensembl_id AND t.is_current = 1 AND ".to_string();
+                id_sql = "oxr.ensembl_id".to_string();
+            }
+        }
+        // xdb.db_name LIKE 'name%': checked here, as a join on it makes
+        // SQLite scan the xrefs of the database
+        let db_ok = |id: Option<i64>| match db_name {
+            None => true,
+            Some(d) => id.and_then(|i| self.external_dbs.get(&i)).is_some_and(|n| n.to_ascii_lowercase().starts_with(&d.to_ascii_lowercase())),
+        };
+        let cmp = if op == "LIKE" { "LIKE ? ESCAPE '|'" } else { "= ?" };
+        // LIKE's escape: a character neither engine treats specially
+        let pat = if op == "LIKE" { pat.replace('|', "||").replace('\\', "|") } else { pat };
+        let queries = [
+            format!("SELECT {id_sql}, x.external_db_id FROM {from}xref x, object_xref oxr WHERE {wher}x.dbprimary_acc {cmp} AND x.xref_id = oxr.xref_id AND oxr.ensembl_object_type = ?"),
+            format!("SELECT {id_sql}, x.external_db_id FROM {from}xref x, object_xref oxr WHERE {wher}x.display_label {cmp} AND x.xref_id = oxr.xref_id AND oxr.ensembl_object_type = ?"),
+            format!("SELECT {id_sql}, x.external_db_id FROM {from}external_synonym syn, object_xref oxr, xref x WHERE {wher}syn.synonym {cmp} AND syn.xref_id = oxr.xref_id AND oxr.ensembl_object_type = ? AND x.xref_id = oxr.xref_id"),
+        ];
+        let mut out = std::collections::BTreeSet::new();
+        for q in queries {
+            for r in self.db.query(&q, &[Val::Text(pat.clone()), Val::Text(ens_type.into())])? {
+                if let Some(id) = r[0].int().filter(|_| db_ok(r[1].int())) {
+                    out.insert(id);
+                }
+            }
+        }
+        Ok(out.into_iter().collect())
+    }
+
+    /// TranscriptAdaptor::fetch_all_by_external_name: transcript_ids.
+    pub fn transcript_ids_by_external_name(&self, name: &str, db_name: Option<&str>) -> Result<Vec<i64>, String> {
+        let mut v = self.type_by_external_id(name, "Translation", Some("transcript"), db_name)?;
+        v.extend(self.type_by_external_id(name, "Transcript", None, db_name)?);
+        v.sort_unstable();
+        v.dedup();
+        Ok(v)
+    }
+
+    /// VariationFeatureAdaptor::_get_gene_transcripts: the transcripts
+    /// (transcript_ids) of the gene whose name is `name`.
+    pub fn gene_transcript_ids(&self, name: &str) -> Result<Vec<i64>, String> {
+        let mut genes = self.type_by_external_id(name, "Translation", Some("gene"), None)?;
+        genes.extend(self.type_by_external_id(name, "Transcript", Some("gene"), None)?);
+        genes.extend(self.type_by_external_id(name, "Gene", None, None)?);
+        genes.sort_unstable();
+        genes.dedup();
+        for g in genes {
+            let r = self.db.query("SELECT x.display_label FROM gene g JOIN xref x ON x.xref_id = g.display_xref_id WHERE g.gene_id = ?", &[Val::Int(g)])?;
+            if r.first().and_then(|r| r[0].text()).as_deref() == Some(name) {
+                let t = self.db.query(
+                    &format!("SELECT t.transcript_id FROM transcript t WHERE t.gene_id = ? AND t.is_current = 1{}", self.db.order_by("t.transcript_id")),
+                    &[Val::Int(g)],
+                )?;
+                return Ok(t.iter().filter_map(|r| r[0].int()).collect());
+            }
+        }
+        Ok(vec![])
+    }
+
+    /// Where a transcript is: its region name and start.
+    pub fn transcript_location(&self, id: i64) -> Result<Option<(String, i64)>, String> {
+        let r = self.db.query("SELECT seq_region_id, seq_region_start FROM transcript WHERE transcript_id = ?", &[Val::Int(id)])?;
+        let Some(r) = r.first() else { return Ok(None) };
+        Ok(self.region_by_id(i(&r[0])).map(|sr| (sr.name.clone(), i(&r[1]))))
+    }
+}
+
+impl Core {
+    /// Slice::get_all_synonyms('RefSeq_genomic'): the first one's name.
+    pub fn refseq_genomic_name(&self, name: &str) -> Result<Option<String>, String> {
+        let Some(sr) = self.region(name) else { return Ok(None) };
+        let r = self.db.query(
+            &format!(
+                "SELECT s.synonym FROM seq_region_synonym s JOIN external_db e ON e.external_db_id = s.external_db_id WHERE s.seq_region_id = ? AND e.db_name = 'RefSeq_genomic'{}",
+                self.db.natural_order("s")
+            ),
+            &[Val::Int(sr.id)],
+        )?;
+        Ok(r.first().and_then(|r| r[0].text()))
+    }
+}

@@ -353,6 +353,9 @@ pub struct Runner {
     reg_rank: HashMap<String, HashMap<i64, usize>>,
     cache: Option<CacheState>,
     variation: Option<crate::colocated::VariationCache>,
+    /// the Ensembl databases outside --database mode (Perl's registry,
+    /// when online): for ID/HGVS/SPDI/CAid input and --check_svs
+    online_db: Option<Arc<crate::dbmode::DbMode>>,
     freq_filter: Option<crate::colocated::FreqFilter>,
     customs: Vec<crate::custom::CustomSource>,
 }
@@ -835,6 +838,7 @@ impl Runner {
             reg_rank: HashMap::new(),
             cache,
             variation,
+            online_db: None,
             freq_filter,
             customs,
         })
@@ -1281,10 +1285,7 @@ impl Runner {
         } else if db_format.is_some() {
             // the parser's database: the annotation one, or (with --cache)
             // a connection made for it as Perl's registry does
-            parser.db = match self.cache.as_ref().and_then(|c| c.dir.db.clone()) {
-                Some(d) => Some(d),
-                None => Some(Arc::new(crate::dbmode::DbMode::connect(&self.cfg)?)),
-            };
+            parser.db = Some(self.online_db()?);
         }
         self.oc = OutCfg::new(&self.cfg, self.oc.custom_headers.clone(), self.oc.plugins.clone(), format == Format::Vcf);
 
@@ -1582,9 +1583,74 @@ impl Runner {
         }
     }
 
+    /// The database connection: --database's, else one made as Perl's
+    /// registry would (once).
+    fn online_db(&mut self) -> Result<Arc<crate::dbmode::DbMode>, String> {
+        if let Some(d) = self.cache.as_ref().and_then(|c| c.dir.db.clone()).or_else(|| self.online_db.clone()) {
+            return Ok(d);
+        }
+        let d = Arc::new(crate::dbmode::DbMode::connect(&self.cfg)?);
+        self.online_db = Some(d.clone());
+        Ok(d)
+    }
+
+    /// AnnotationSource::Database::StructuralVariation. It keeps no
+    /// region cache (every buffer is fetched afresh), and it matches the
+    /// features to the buffer by position alone, as InputBuffer's
+    /// interval tree does (a buffer holds one chromosome and the mates of
+    /// its breakends).
+    fn annotate_svs(&mut self, vfs: &mut [Vf]) -> Result<(), String> {
+        let db = self.online_db()?;
+        if !db.has_variation() {
+            return Ok(());
+        }
+        const SIZE: i64 = 50_000;
+        const UP_DOWN: i64 = 1;
+        // get_all_regions_by_InputBuffer
+        let mut regions: Vec<(String, i64)> = Vec::new();
+        let mut min_max: HashMap<String, (i64, i64)> = HashMap::new();
+        let mut add = |chr: &str, a: i64, b: i64| {
+            let (s, e) = (a.min(b), a.max(b));
+            let mm = min_max.entry(chr.to_string()).or_insert((10_000_000_000, 0));
+            mm.0 = mm.0.min(s);
+            mm.1 = mm.1.max(e);
+            for r in (s - UP_DOWN - 1) / SIZE..=(e + UP_DOWN - 1) / SIZE {
+                let k = (chr.to_string(), r);
+                if !regions.contains(&k) {
+                    regions.push(k);
+                }
+            }
+        };
+        for vf in vfs.iter().filter(|v| !v.vep_skip) {
+            add(&vf.chr, vf.start, vf.end);
+            for b in of::sv_breakends(vf) {
+                add(&b.chr, b.pos, b.pos);
+            }
+        }
+        let mut svfs = Vec::new();
+        for (chr, r) in &regions {
+            let (lo, hi) = min_max[chr];
+            // filter_features_by_min_max
+            svfs.extend(db.region_svs(chr, *r)?.into_iter().filter(|f| f.start <= hi + UP_DOWN && f.end >= lo - UP_DOWN));
+        }
+        let ov = |a: i64, b: i64, s: i64, e: i64| a.min(b) <= e && a.max(b) >= s;
+        for svf in svfs {
+            let (s, e) = (svf.start.min(svf.end), svf.start.max(svf.end));
+            for vf in vfs.iter_mut() {
+                if ov(vf.start, vf.end, s, e) || of::sv_breakends(vf).iter().any(|b| ov(b.pos, b.pos, s, e)) {
+                    vf.overlapping_svs.insert(svf.name.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn process_buffer(&mut self, vfs: Vec<Vf>, out: &mut Box<dyn Write>) -> Result<(), String> {
         let (mut vfs, rejoin) = if self.oc.minimal { self.split_variants(vfs) } else { (vfs, false) };
         self.load_cache_regions(&vfs)?;
+        if self.cfg.on("check_svs") && !self.cfg.on("offline") {
+            self.annotate_svs(&mut vfs)?;
+        }
         for c in self.customs.iter_mut() {
             c.annotate(&mut vfs)?;
         }

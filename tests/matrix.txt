@@ -518,3 +518,19 @@ db_spdi            | yeast/spdi.txt | --no_stats --format spdi --symbol --hgvs -
 db_spdi_local      | yeast/spdi.txt | --no_stats --format spdi --everything --vcf | ydbl
 db_spdi_cache      | yeast/spdi.txt | --no_stats --format spdi --hgvs | yeast_online
 db_spdi_guess      | yeast/spdi.txt | --no_stats --symbol | ydbl
+db_hgvs_in         | yeast/hgvs.txt | --no_stats --format hgvs --symbol --hgvs | ydb
+db_hgvs_local      | yeast/hgvs.txt | --no_stats --format hgvs --everything | ydbl
+db_hgvs_amb        | yeast/hgvs.txt | --no_stats --format hgvs --ambiguous_hgvs --hgvs | ydbl
+db_hgvs_cache      | yeast/hgvs.txt | --no_stats --format hgvs --symbol | yeast_online
+db_hgvs_lookup     | yeast/hgvs.txt | --no_stats --format hgvs --lookup_ref --vcf | ydbl
+fx_default         | yeast/fixture.vcf | --no_stats --check_existing --check_svs --gene_phenotype --symbol | ydb
+fx_local           | yeast/fixture.vcf | --no_stats --everything --check_svs | ydbl
+fx_vcf             | yeast/fixture.vcf | --no_stats --vcf --check_existing --check_svs --gene_phenotype | ydbl
+fx_json            | yeast/fixture.vcf | --no_stats --json --check_existing --check_svs --gene_phenotype | ydb
+fx_tab             | yeast/fixture.vcf | --no_stats --tab --check_existing --check_svs --gene_phenotype --fields Uploaded_variation,Location,Allele,Feature,Consequence,Existing_variation,CLIN_SIG,SOMATIC,PHENO,SV,GENE_PHENO,CLIN_SIG_ALLELE | ydbl
+fx_cache_svs       | yeast/fixture.vcf | --no_stats --check_svs --check_existing | yeast_online
+fx_stats           | yeast/fixture.vcf | --stats_text --stats_file STATSFILE --check_existing --check_svs | ydbl
+fx_ids             | yeast/fixture_ids.txt | --no_stats --format id --check_existing --check_svs | ydbl
+fx_ids_mysql       | yeast/fixture_ids.txt | --no_stats --format id --symbol | ydb
+fx_caid            | yeast/fixture_caid.txt | --no_stats --check_existing | ydbl
+fx_caid_mysql      | yeast/fixture_caid.txt | --no_stats | ydb
