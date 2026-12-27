@@ -623,3 +623,7 @@ pl_draw_var       | tiny.vcf | --no_stats --plugin Draw,RUNDIR/img,0,0,0,syn1
 pl_draw_tiny      | tiny.vcf | --no_stats --plugin Draw,RUNDIR/img,15,25
 pl_draw_noid      | plugins/draw/noid.vcf | --no_stats --plugin Draw,RUNDIR/img,1200,300 | h21
 pl_draw_sv        | plugins/draw/sv.vcf | --no_stats --plugin Draw,RUNDIR/img,700 | h21
+# ftp:// sources (scripts/ftp_server.py, started by matrix_bases.sh)
+cu_ftp_vcf         | mixed21.vcf | --no_stats --custom file=ftp://127.0.0.1:18767/custom/synth.vcf.gz,short_name=SYN,format=vcf,type=exact,fields=AF%DP%FLAG
+cu_ftp_bw          | mixed21.vcf | --no_stats --custom file=ftp://127.0.0.1:18767/custom/score.bw,short_name=BW,format=bigwig,type=overlap,summary_stats=mean%max
+cu_ftp_missing     | mixed21.vcf | --no_stats --custom file=ftp://127.0.0.1:18767/custom/nothere.vcf.gz,short_name=NO,format=vcf

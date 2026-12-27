@@ -83,6 +83,9 @@ pub fn is_remote(s: &str) -> bool {
 
 /// GET a whole URL; None on 404.
 pub fn fetch_url(url: &str) -> Result<Option<Vec<u8>>, String> {
+    if url.to_ascii_lowercase().starts_with("ftp://") {
+        return crate::http::ftp_get(url, 0, None);
+    }
     let r = crate::http::get(url, &crate::http::Request { timeout_secs: Some(120), ..Default::default() }).map_err(|e| format!("{url}: {e}"))?;
     match r.status {
         200..=299 => Ok(Some(r.body)),
@@ -108,8 +111,16 @@ impl Source {
         if len.is_some_and(|l| a >= l) {
             return Ok(Default::default());
         }
-        let r = crate::http::get(url, &crate::http::Request { headers: vec![("Range", format!("bytes={a}-{b}"))], timeout_secs: Some(120), ..Default::default() })
-            .map_err(|e| format!("{url}: {e}"))?;
+        let ftp = url.to_ascii_lowercase().starts_with("ftp://");
+        let r = if ftp {
+            match crate::http::ftp_get(url, a, Some(PAGE))? {
+                Some(body) => crate::http::Response { status: 206, body },
+                None => return Err(format!("{url}: no such file")),
+            }
+        } else {
+            crate::http::get(url, &crate::http::Request { headers: vec![("Range", format!("bytes={a}-{b}"))], timeout_secs: Some(120), ..Default::default() })
+                .map_err(|e| format!("{url}: {e}"))?
+        };
         let body = match r.status {
             206 => r.body,
             // a server that ignores ranges sends it all

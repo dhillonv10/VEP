@@ -15,7 +15,7 @@ https://www.ensembl.org/info/docs/tools/vep/script/vep_options.html):
   --format FORMAT            Input format (default: guess)
   --vcf | --tab | --json     Output format (default: VEP default format)
   --gff FILE | --gtf FILE    Gene annotation (GFF3/GTF, gzip ok)
-  --fasta FILE               Reference genome FASTA (plain or gzip)
+  --fasta FILE               Reference genome FASTA (plain or bgzip)
   --everything               Enable a large set of annotation flags
   --fork N                   Worker threads (default: all CPUs)
   --force_overwrite          Overwrite existing output files

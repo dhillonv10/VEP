@@ -1,0 +1,204 @@
+# vep-rs
+
+A Rust port of the [Ensembl Variant Effect Predictor](https://www.ensembl.org/vep)
+(VEP 115). It is one binary with no Perl, BioPerl, DBI, htslib or MySQL client,
+and it calls no external programs. The only setup is downloading reference
+data.
+
+- Every VEP command-line option, input format and output format.
+- Offline caches (VEP's own cache files, read natively), GFF3/GTF + FASTA,
+  and database mode, against a MySQL server or local copies of the Ensembl
+  databases.
+- `--custom` VCF/BED/GFF/GTF/bigWig annotation, local or over HTTP(S).
+- All 85 plugins of VEP_plugins 115. Those that ran external programs now
+  have the program built in: GeneSplicer, LD (`ld_vcf`) and Draw (libgd).
+- `filter_vep`, and `vep-rs install` in place of `INSTALL.pl`.
+- Output matches VEP 115 line for line on a 614-configuration parity
+  matrix (see [Testing](#testing)), and runs one to two orders of magnitude
+  faster (see [Benchmarks](#benchmarks)).
+
+## Install
+
+```bash
+cargo build --release
+```
+
+This produces `target/release/vep-rs` and `target/release/filter_vep`. Both
+are self-contained; copy them anywhere on your `PATH`. Building needs only a
+Rust toolchain (edition 2024). SQLite and TLS are compiled in, and system CA
+certificates are used for HTTPS.
+
+## Getting reference data
+
+Pick one of these annotation sources.
+
+**VEP cache (recommended).** These are the official Ensembl cache files,
+which Perl VEP also reads:
+
+```bash
+vep-rs install --cache --fasta --species homo_sapiens --assembly GRCh38
+vep-rs -i input.vcf -o out.vcf --vcf --cache --offline --fasta ~/.vep/homo_sapiens/115_GRCh38/*.fa.gz --everything
+```
+
+`vep-rs install` supports INSTALL.pl's options (`--AUTO cf`, `--CACHEDIR`,
+`--refseq`, `--merged`, `--division fungi`, ...). It verifies checksums,
+and `vep-rs install --status` / `--update` keep installed caches current.
+
+**GFF3/GTF + FASTA:**
+
+```bash
+vep-rs -i input.vcf -o out.txt --gff genes.gff3.gz --fasta genome.fa
+```
+
+**Ensembl databases.** Use `--database` against a server (the default is
+`ensembldb.ensembl.org`, with `--host/--port/--user/--password` or a
+`--registry` file). Alternatively, keep local copies, which need no server:
+
+```bash
+vep-rs db install --species saccharomyces_cerevisiae      # core + variation
+vep-rs db install --species homo_sapiens --regions 21     # only chr21 rows
+vep-rs -i input.vcf -o out.txt --database --species saccharomyces_cerevisiae
+```
+
+FASTA may be plain or bgzipped. Missing `.fai`/`.gzi` indexes are created
+the way `samtools faidx` creates them.
+
+## Keeping data current
+
+Ensembl releases every few months, so vep-rs tracks what is installed:
+
+- `vep-rs install --status [--check]` and `vep-rs db status [--check]` list
+  installed caches and databases, and say whether a newer release exists.
+- `vep-rs install --update [--remove_old]` and `vep-rs db update` fetch it.
+  A database is replaced only after the new copy is complete and verified.
+- Every annotation run with a cache or local database checks for a newer
+  release (cached for a day) and prints the command that updates it. Set
+  `VEP_RS_NO_UPDATE_CHECK=1` to turn the check off, for example on machines
+  without network access.
+
+## Usage
+
+vep-rs accepts VEP's options under VEP's names, so existing command lines
+and scripts work unchanged. A few examples:
+
+```bash
+vep-rs -i in.vcf -o out.vcf --vcf --cache --offline --fasta genome.fa \
+       --sift b --polyphen b --check_existing --af_gnomade --hgvs --symbol --canonical
+
+vep-rs -i in.vcf -o stdout --tab --cache --offline --pick --fork 8
+
+vep-rs -i in.vcf -o out.txt --cache --offline \
+       --custom file=clinvar.vcf.gz,short_name=ClinVar,format=vcf,type=exact,fields=CLNSIG \
+       --plugin CADD,snv=whole_genome_SNVs.tsv.gz \
+       --plugin SpliceAI,snv=spliceai_scores.raw.snv.hg38.vcf.gz,indel=spliceai_scores.raw.indel.hg38.vcf.gz
+
+filter_vep -i out.vcf -o filtered.vcf --filter "IMPACT is HIGH and gnomADe_AF < 0.001"
+```
+
+Input formats are VCF, VEP default, region, HGVS, SPDI, variant IDs and
+CAID. Output formats are default, tab, JSON and VCF, plus the stats HTML
+and text. `--fork N` sets the number of worker threads (default: all CPUs).
+
+### Plugins
+
+`--plugin Name,args` works as in VEP, with the same arguments and output.
+The plugins are compiled in, so no `--dir_plugins` is needed. They still
+read the same data files (CADD, dbNSFP, SpliceAI, REVEL, AlphaMissense,
+LOFTEE, UTRAnnotator, ...). Three plugins used to need programs:
+
+- **GeneSplicer.** The GeneSplicer algorithm (MDD trees and Markov models)
+  is built in. Pass the training directory as before
+  (`GeneSplicer,binary=...,training=/path/to/GeneSplicer/human`). The
+  binary argument is accepted and ignored.
+- **LD.** The `ld_vcf` program is built in. Genotype VCF collections come
+  from the bundled `vcf_config.json`, from `ENSEMBL_VARIATION_VCF_CONFIG_FILE`,
+  or with `ENSEMBL_VARIATION_VCF_ROOT_DIR` for relative paths. Files may be
+  local or remote (`"type": "remote"`). As in VEP, this plugin needs database
+  mode.
+- **Draw.** PNGs are drawn natively and are pixel-identical to the images
+  Perl's GD produces.
+
+### Remote files
+
+`--custom` files, plugin data and bigWig files may be `http://`, `https://`
+or `ftp://` URLs. They are read with HTTP range requests, and their
+`.tbi`/`.csi` indexes are fetched alongside.
+
+## Where vep-rs differs from VEP 115
+
+vep-rs reproduces VEP's output, quirks included. It departs from VEP only
+where VEP is plainly wrong, and every such case is listed here:
+
+- **`--gff` mode quirks are opt-in.** Perl VEP drops transcripts under
+  unsupported GFF feature types (such as `ncRNA_gene`), always gives GFF
+  translations version 1, and reads minus-strand UTR sequence from the
+  wrong interval. By default vep-rs uses the real UTR and the CDS version;
+  `--gff_vep_compat` reproduces all three behaviours exactly.
+- **Known variants in yeast database mode.** Perl VEP looks known variants
+  up through a seq_region name hash in which the last row wins. For yeast,
+  that row's id has no variants, so Perl reports none. vep-rs uses the
+  core's seq_region_id and reports them.
+- **RefSeqHGVS.** The copy of this plugin shipped with VEP 115 calls a
+  removed API method (`hgvs_coding`), so it only prints warnings. vep-rs
+  does what the plugin is meant to do: it reports HGVSc/HGVSp on the
+  matching NM_ transcripts of the otherfeatures database.
+- **`--minimal --hgvs` on one mixed multi-allelic record**
+  (`tests/known_diffs.txt`). VEP reports a frameshift HGVSp for an SNV
+  piece. vep-rs reports the missense change that VEP's own Consequence and
+  Amino_acids columns show.
+- **Plain-gzip FASTA.** Perl VEP crashes on it (htslib cannot index it).
+  vep-rs streams it, and reads bgzipped FASTA at random as VEP does.
+
+## Testing
+
+`tests/matrix.txt` lists 614 configurations: options, input formats, output
+formats, caches, GFF, database and registry modes, `--custom` sources and
+every plugin, with their error paths. Each one is run through VEP 115 and
+through vep-rs, and the outputs, warnings and any files the run writes are
+compared. PNGs and SQLite files are compared by content.
+
+```bash
+scripts/fetch_testdata.sh                 # Ensembl 115 chr21 GFF3/FASTA, ClinVar, synthetic sets
+scripts/make_db_testdata.sh ...           # MySQL fixtures; other make_*.sh/py scripts build plugin data
+VEP_PLUGINS=/path/to/VEP_plugins scripts/truth_matrix.sh /path/to/vep/env/bin   # VEP 115 truth
+scripts/rs_matrix.sh                      # vep-rs
+python3 scripts/matrix_compare.py .       # one line per configuration: OK or DIFF
+```
+
+Truth comes from bioconda's `ensembl-vep=115.2` with the matching
+VEP_plugins checkout. `PERL_HASH_SEED=0` is set so that plugins whose
+output depends on Perl's hash order give a single answer; vep-rs emulates
+that order where VEP leaks it. The test data are generated by the scripts
+and are not committed.
+
+The large chr21 sets (52,000 ClinVar and 26,400 synthetic variants) match
+VEP 115 entry for entry (100.000%).
+
+## Benchmarks
+
+BENCHMARKS_TABLE
+
+Reproduce with `scripts/benchmark.py VEP_ENV_BIN target/release/vep-rs`.
+Times are wall-clock and include start-up and cache loading. "Identical
+lines" counts output data lines present in both outputs; header lines
+differ only by date and version.
+
+## Layout
+
+| path | what |
+|---|---|
+| `src/runner.rs`, `src/config.rs` | the run, option parsing (VEP's GetOptions spec) |
+| `src/effects/`, `src/consequence*.rs` | consequence engine (VariationEffect.pm and friends) |
+| `src/cache*.rs`, `src/storable.rs` | VEP cache reader (Storable/Sereal) |
+| `src/dbmode.rs`, `src/mysql.rs`, `src/ensdb.rs` | database mode, MySQL protocol client, local databases |
+| `src/plugins/` | the 85 plugins |
+| `src/genesplicer.rs`, `src/vcfcoll.rs`, `src/gd.rs` | GeneSplicer, LD/ld_vcf, libgd ports |
+| `src/tabix.rs`, `src/bigwig.rs`, `src/fasta.rs` | bgzip/tabix/CSI, bigWig, FASTA readers |
+| `src/bin/filter_vep.rs` | filter_vep |
+| `scripts/` | test-data generators, parity harness, benchmark |
+
+## License
+
+vep-rs is a port of Ensembl VEP and VEP_plugins (Apache License 2.0). The
+built-in GeneSplicer follows GeneSplicer 1.0 (TIGR, Artistic License), and
+the tiny font comes from libgd (X11 misc-fixed).

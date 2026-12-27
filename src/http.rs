@@ -199,3 +199,137 @@ mod tests {
         assert_eq!(super::base64(b"ab"), "YWI=");
     }
 }
+
+/// FTP (htslib's hfile reads ftp:// URLs too): up to `len` bytes of a file
+/// from `start` (to the end when `len` is None), by passive-mode RETR after
+/// REST on a fresh anonymous session (or the URL's or .netrc's login).
+/// None when the server says the file is not there.
+pub fn ftp_get(url: &str, start: u64, len: Option<u64>) -> Result<Option<Vec<u8>>, String> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpStream;
+    let rest = url.strip_prefix("ftp://").or_else(|| url.strip_prefix("FTP://")).ok_or("not an ftp URL")?;
+    let (auth_host, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, "/".into()));
+    let (login, hostport) = match auth_host.rsplit_once('@') {
+        Some((l, h)) => (Some(l), h),
+        None => (None, auth_host),
+    };
+    let (host, port) = match hostport.rsplit_once(':') {
+        Some((h, p)) if p.parse::<u16>().is_ok() => (h.to_string(), p.parse::<u16>().unwrap()),
+        _ => (hostport.to_string(), 21),
+    };
+    let (user, pass) = match login {
+        Some(l) => match l.split_once(':') {
+            Some((u, p)) => (u.to_string(), p.to_string()),
+            None => (l.to_string(), String::new()),
+        },
+        None => netrc(&host).unwrap_or(("anonymous".into(), "anonymous@".into())),
+    };
+    let path = percent_decode(&path);
+    let err = |e: std::io::Error| format!("{url}: {e}");
+    let ctrl = TcpStream::connect((host.as_str(), port)).map_err(err)?;
+    ctrl.set_read_timeout(Some(Duration::from_secs(120))).map_err(err)?;
+    let mut w = ctrl.try_clone().map_err(err)?;
+    let mut r = BufReader::new(ctrl);
+    // a reply: (code, text), multi-line replies read to their last line
+    let mut reply = |r: &mut BufReader<TcpStream>| -> Result<(u32, String), String> {
+        let mut line = String::new();
+        r.read_line(&mut line).map_err(err)?;
+        let code: u32 = line.get(..3).and_then(|c| c.parse().ok()).ok_or_else(|| format!("{url}: bad FTP reply '{}'", line.trim_end()))?;
+        let mut text = line.clone();
+        if line.as_bytes().get(3) == Some(&b'-') {
+            loop {
+                line.clear();
+                if r.read_line(&mut line).map_err(err)? == 0 {
+                    break;
+                }
+                text.push_str(&line);
+                if line.starts_with(&format!("{code} ")) {
+                    break;
+                }
+            }
+        }
+        Ok((code, text))
+    };
+    let mut cmd = |r: &mut BufReader<TcpStream>, w: &mut TcpStream, c: &str| -> Result<(u32, String), String> {
+        w.write_all(format!("{c}\r\n").as_bytes()).map_err(err)?;
+        reply(r)
+    };
+    let (c, t) = reply(&mut r)?;
+    if c != 220 {
+        return Err(format!("{url}: FTP server says {}", t.trim_end()));
+    }
+    let (c, t) = cmd(&mut r, &mut w, &format!("USER {user}"))?;
+    if c == 331 {
+        let (c, t) = cmd(&mut r, &mut w, &format!("PASS {pass}"))?;
+        if c != 230 && c != 202 {
+            return Err(format!("{url}: FTP login failed: {}", t.trim_end()));
+        }
+    } else if c != 230 {
+        return Err(format!("{url}: FTP login failed: {}", t.trim_end()));
+    }
+    cmd(&mut r, &mut w, "TYPE I")?;
+    // the data connection: EPSV, else PASV
+    let (c, t) = cmd(&mut r, &mut w, "EPSV")?;
+    let data_addr = if c == 229 {
+        let p = t.split("|||").nth(1).and_then(|s| s.split('|').next()).and_then(|s| s.parse::<u16>().ok()).ok_or_else(|| format!("{url}: bad EPSV reply"))?;
+        (host.clone(), p)
+    } else {
+        let (c, t) = cmd(&mut r, &mut w, "PASV")?;
+        if c != 227 {
+            return Err(format!("{url}: FTP passive mode refused: {}", t.trim_end()));
+        }
+        let inner = t.split('(').nth(1).and_then(|s| s.split(')').next()).ok_or_else(|| format!("{url}: bad PASV reply"))?;
+        let n: Vec<u16> = inner.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        if n.len() != 6 {
+            return Err(format!("{url}: bad PASV reply"));
+        }
+        // the control connection's host: servers behind NAT give private addresses
+        (host.clone(), n[4] * 256 + n[5])
+    };
+    let mut data = TcpStream::connect((data_addr.0.as_str(), data_addr.1)).map_err(err)?;
+    data.set_read_timeout(Some(Duration::from_secs(120))).map_err(err)?;
+    if start > 0 {
+        let (c, t) = cmd(&mut r, &mut w, &format!("REST {start}"))?;
+        if c != 350 {
+            return Err(format!("{url}: FTP server cannot resume: {}", t.trim_end()));
+        }
+    }
+    let (c, t) = cmd(&mut r, &mut w, &format!("RETR {path}"))?;
+    if c == 550 {
+        return Ok(None);
+    }
+    if c != 150 && c != 125 {
+        return Err(format!("{url}: FTP RETR failed: {}", t.trim_end()));
+    }
+    let mut body = Vec::new();
+    match len {
+        Some(n) => {
+            (&mut data).take(n).read_to_end(&mut body).map_err(err)?;
+        }
+        None => {
+            data.read_to_end(&mut body).map_err(err)?;
+            let _ = reply(&mut r);
+        }
+    }
+    drop(data);
+    let _ = w.write_all(b"QUIT\r\n");
+    Ok(Some(body))
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
