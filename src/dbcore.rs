@@ -40,13 +40,21 @@ pub struct Core {
     seq_level: Option<i64>,
     attrib_codes: HashMap<i64, String>,
     analyses: HashMap<i64, String>,
+    /// analysis.db by analysis_id
+    analysis_dbs: HashMap<i64, Option<String>>,
+    /// analyses whose logic name VEP has deleted (group_protein_features)
+    cleaned: Mutex<std::collections::HashSet<i64>>,
     analysis_labels: HashMap<i64, String>,
     external_dbs: HashMap<i64, String>,
     codon_tables: HashMap<i64, u8>,
     seq: Mutex<Option<(i64, Arc<Vec<u8>>)>>,
     meta: Vec<(String, String)>,
+    /// the database sequence comes from (DBAdaptor dnadb): the core's, for
+    /// an otherfeatures database
+    dna: Option<Arc<Core>>,
 }
 
+#[derive(Clone)]
 pub struct LoadOpts {
     pub uniprot: bool,
     pub protein: bool,
@@ -71,7 +79,7 @@ fn in_list(ids: &[i64]) -> String {
 }
 
 impl Core {
-    pub fn open(db: Arc<dyn Db>) -> Result<Core, String> {
+    pub fn open(db: Arc<dyn Db>, dna: Option<Arc<Core>>) -> Result<Core, String> {
         let q = |sql: &str| db.query(sql, &[]);
         let cs: Vec<CoordSystem> = q("SELECT coord_system_id, name, version, `rank`, attrib FROM coord_system WHERE species_id = 1")
             .or_else(|_| q("SELECT coord_system_id, name, version, `rank`, attrib FROM coord_system"))?
@@ -114,7 +122,9 @@ impl Core {
         for r in q(&format!("SELECT seq_region_id, value FROM seq_region_attrib WHERE attrib_type_id = {codon_id}"))? {
             codon_tables.insert(i(&r[0]), r[1].int().unwrap_or(1) as u8);
         }
-        let analyses = q("SELECT analysis_id, logic_name FROM analysis")?.into_iter().map(|r| (i(&r[0]), s(&r[1]).unwrap_or_default())).collect();
+        let arows = q("SELECT analysis_id, logic_name, db FROM analysis")?;
+        let analyses = arows.iter().map(|r| (i(&r[0]), s(&r[1]).unwrap_or_default())).collect();
+        let analysis_dbs = arows.iter().map(|r| (i(&r[0]), s(&r[2]))).collect();
         let analysis_labels = q("SELECT analysis_id, display_label FROM analysis_description")
             .unwrap_or_default()
             .into_iter()
@@ -131,11 +141,14 @@ impl Core {
             seq_level,
             attrib_codes,
             analyses,
+            analysis_dbs,
+            cleaned: Mutex::new(Default::default()),
             analysis_labels,
             external_dbs,
             codon_tables,
             seq: Mutex::new(None),
             meta,
+            dna,
         })
     }
 
@@ -182,6 +195,10 @@ impl Core {
     /// table: directly at the sequence level, else through the assembly
     /// mapping to it (gaps are N).
     pub fn chrom_seq(&self, name: &str) -> Option<Arc<Vec<u8>>> {
+        if let Some(d) = &self.dna {
+            self.region(name)?;
+            return d.chrom_seq(name);
+        }
         let sr = self.region(name)?.clone();
         if let Some((id, s)) = &*self.seq.lock().unwrap() {
             if *id == sr.id {
@@ -290,6 +307,7 @@ impl Core {
             let gid = i(&g[0]);
             let gene = gene_by_id[&gid];
             let mut gene_stable = s(&gene[1]).unwrap_or_default();
+            let db_gene_stable = gene_stable.clone();
             let gene_version = s(&gene[2]);
             let canonical = gene[4].int();
             let has_pheno = pheno_genes(&gene_stable);
@@ -351,6 +369,7 @@ impl Core {
                     symbol_source: symbol_source.clone(),
                     hgnc_id: hgnc.clone(),
                     gene_phenotype: has_pheno,
+                    gene_key: (gene_stable != db_gene_stable).then(|| db_gene_stable.clone()),
                     source_cache: o.merged.then(|| if o.otherfeatures { "RefSeq".to_string() } else { "Ensembl".to_string() }),
                     attribs: tattr.clone(),
                     display_xref: display_xref.clone(),
@@ -452,13 +471,23 @@ impl Core {
                         let start_exon_phase = t.exons[si].phase;
                         let tl_stable = s(&tl[2]);
                         let txl = tl_xrefs.get(&tl_id).cloned().unwrap_or_default();
-                        let mut protein_id = tl_stable.clone();
+                        let gb: Vec<&XrefRow> = txl.iter().filter(|x| x.db == "GenBank").collect();
+                        // hgvs_protein's reference name: the translation's
+                        // stable id for Ensembl/LRG transcripts and those
+                        // whose analysis names no db, else the one GenBank
+                        // protein (or none: ".1")
+                        let analysis_db = tr[9].int().and_then(|a| self.analysis_dbs.get(&a));
+                        let protein_id = if stable.starts_with("ENS") || stable.starts_with("LRG") || !matches!(analysis_db, Some(Some(_))) {
+                            tl_stable.clone()
+                        } else if gb.len() == 1 {
+                            Some(gb[0].primary.clone())
+                        } else {
+                            Some(String::new())
+                        };
                         if o.protein {
                             info.protein = tl_stable.clone();
-                            let gb: Vec<&XrefRow> = txl.iter().filter(|x| x.db == "GenBank").collect();
                             if gb.len() == 1 {
                                 info.protein = Some(gb[0].primary.clone());
-                                protein_id = Some(gb[0].primary.clone());
                             }
                         }
                         if o.uniprot {
@@ -598,28 +627,49 @@ impl Core {
             // (a list of ids is answered from an index sorted by hit_name)
             let mut v = Vec::new();
             for id in tl_ids {
-                v.extend(self.db.query(
-                    // the columns Perl selects (beyond aln_idx, which would
-                    // otherwise answer the query in hit_name order)
-                    "SELECT p.translation_id, p.seq_start, p.seq_end, p.analysis_id, p.hit_name, p.protein_feature_id, p.hit_start, p.hit_end, p.score, p.evalue, p.perc_ident, p.external_data, p.hit_description, p.cigar_line, p.align_type, x.description, x.display_label, ip.interpro_ac \
-                     FROM protein_feature p LEFT JOIN interpro ip ON p.hit_name = ip.id LEFT JOIN xref x ON x.dbprimary_acc = ip.interpro_ac \
-                     WHERE p.translation_id = ?",
-                    &[Val::Int(*id)],
-                )?);
+                // generic_fetch's statement, word for word (DBD::mysql
+                // inlines the bound id)
+                let rows = self.db.query(
+                    &format!(
+                        "SELECT  pf.protein_feature_id, pf.translation_id, pf.seq_start, pf.seq_end, pf.hit_start, pf.hit_end, pf.hit_name, pf.analysis_id, pf.score, pf.evalue, pf.perc_ident, pf.external_data, pf.hit_description, pf.cigar_line, pf.align_type, x.description, x.display_label, ip.interpro_ac \nFROM (( (protein_feature pf) \n  LEFT JOIN interpro ip ON pf.hit_name = ip.id ) \n  LEFT JOIN xref x ON x.dbprimary_acc = ip.interpro_ac ) \n WHERE pf.translation_id = {id}"
+                    ),
+                    &[],
+                )?;
+                // to the columns used below
+                v.extend(rows.into_iter().map(|r| vec![r[1].clone(), r[2].clone(), r[3].clone(), r[7].clone(), r[6].clone()]));
             }
             v
         } else {
             // aln_idx order, which MySQL mostly answers these queries in
             self.db.query(&format!("SELECT p.translation_id, p.seq_start, p.seq_end, p.analysis_id, p.hit_name FROM protein_feature p WHERE p.translation_id IN ({}){}", in_list(tl_ids), self.db.order_by("p.translation_id, p.hit_name, p.seq_start, p.seq_end, p.hit_start, p.hit_end, p.analysis_id")), &[])?
         };
+        // in the server's order; group_protein_features orders them when VEP
+        // lazy-loads the transcript
         for r in rows {
             let dl = self.analysis_labels.get(&i(&r[3])).cloned();
             let hs = s(&r[4]);
             let mut label = [dl, hs].into_iter().flatten().filter(|s| !s.is_empty() && s != "0").collect::<Vec<_>>().join(":");
             label = label.chars().map(|c| if c.is_whitespace() || c == ';' || c == '=' { '_' } else { c }).collect();
-            m.entry(i(&r[0])).or_default().push(ProteinFeature { label, start: i(&r[1]), end: i(&r[2]) });
+            m.entry(i(&r[0])).or_default().push(ProteinFeature { label, start: i(&r[1]), end: i(&r[2]), analysis: i(&r[3]) });
         }
         Ok(m)
+    }
+
+    /// Translation::get_all_ProteinFeatures as VEP's prefetch sees it: the
+    /// features in a hash of lists by lc(logic_name), flattened in hash
+    /// order. VEP then deletes all but the display label from each
+    /// feature's analysis, and the analysis adaptor shares those objects,
+    /// so for every later translation an analysis seen before has no logic
+    /// name and its features join the '' list.
+    pub fn group_protein_features(&self, raw: &[ProteinFeature]) -> Vec<ProteinFeature> {
+        let mut cleaned = self.cleaned.lock().unwrap();
+        let mut h: crate::perlhash::PHash<Vec<ProteinFeature>> = crate::perlhash::PHash::new();
+        for f in raw {
+            let key = if cleaned.contains(&f.analysis) { String::new() } else { self.analyses.get(&f.analysis).map(|l| l.to_lowercase()).unwrap_or_default() };
+            h.entry_or(&key, Vec::new).push(f.clone());
+        }
+        cleaned.extend(raw.iter().map(|f| f.analysis));
+        h.values().flat_map(|v| v.iter().cloned()).collect()
     }
 }
 

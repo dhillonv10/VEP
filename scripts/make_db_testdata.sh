@@ -58,3 +58,8 @@ my saccharomyces_cerevisiae_variation_115_4 < "$ROOT/scripts/db_fixture.sql"
 python3 -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.executescript(open(sys.argv[2]).read()); c.commit()" \
   "$ROOT/testdata/ydb/ensembl_db/saccharomyces_cerevisiae_variation_115_4.sqlite" "$ROOT/scripts/db_fixture.sql"
 python3 "$ROOT/scripts/make_fixture_input.py" "$ROOT/testdata/yeast/genome.fa" "$ROOT/testdata"
+# the synthetic regulation database (MySQL and the local copy) and its input
+"$ROOT/scripts/make_funcgen_testdata.sh" "$B" "$SOCK"
+"$ROOT/scripts/make_otherfeatures_testdata.sh" "$B" "$SOCK"
+python3 "$ROOT/scripts/make_regfix_input.py" "$ROOT/testdata/yeast/genome.fa" "$ROOT/testdata"
+python3 "$ROOT/scripts/make_refseq_input.py" "$ROOT/testdata/yeast/genome.fa" "$ROOT/testdata"

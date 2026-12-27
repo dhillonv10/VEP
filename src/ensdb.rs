@@ -53,9 +53,17 @@ pub fn default_tables(group: &str) -> Option<&'static [&'static str]> {
         // CAid input (--format caid)
         "allele_synonym",
     ];
+    // --regulatory: the current regulatory build, activities and motifs
+    const FUNCGEN: &[&str] = &[
+        "meta", "meta_coord", "regulatory_build", "regulatory_build_epigenome", "epigenome", "feature_type",
+        "regulatory_feature", "regulatory_activity", "motif_feature", "motif_feature_regulatory_feature", "binding_matrix",
+        "binding_matrix_frequencies", "binding_matrix_transcription_factor_complex", "transcription_factor_complex",
+        "transcription_factor_complex_composition", "transcription_factor",
+    ];
     match group {
         "core" | "otherfeatures" | "cdna" | "rnaseq" => Some(CORE),
         "variation" => Some(VARIATION),
+        "funcgen" => Some(FUNCGEN),
         _ => None,
     }
 }
@@ -95,6 +103,8 @@ const DEPENDENT: &[(&str, &str, &str, &str)] = &[
     ("variation_set_structural_variation", "structural_variation_id", "structural_variation_feature", "structural_variation_id"),
     ("structural_variation_association", "structural_variation_id", "structural_variation_feature", "structural_variation_id"),
     ("phenotype_feature_attrib", "phenotype_feature_id", "phenotype_feature", "phenotype_feature_id"),
+    ("regulatory_activity", "regulatory_feature_id", "regulatory_feature", "regulatory_feature_id"),
+    ("motif_feature_regulatory_feature", "motif_feature_id", "motif_feature", "motif_feature_id"),
 ];
 
 // ------------------------------------------------------------ checksums
@@ -802,6 +812,22 @@ fn build(m: &mut Manifest, path: &Path, old: Option<&Path>, quiet: bool) -> Resu
     let conn = Connection::open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     conn.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-200000;").map_err(|e| e.to_string())?;
     let mut loader = Loader { conn: &conn, regions: &m.regions, sr_ids: None, kept: HashMap::new() };
+    // a regulation database has no seq_region table: its features use the
+    // core's ids, so a region-limited copy takes them from the core copy
+    if m.group == "funcgen" && !m.regions.is_empty() {
+        let core = path.with_file_name(format!("{}.sqlite", m.db_name.replacen("_funcgen_", "_core_", 1)));
+        let c = Connection::open_with_flags(&core, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| format!("--regions for {} needs the core database installed first ({}): {e}", m.db_name, core.display()))?;
+        let mut st = c.prepare("SELECT seq_region_id, name FROM seq_region").map_err(|e| e.to_string())?;
+        let mut ids = HashSet::new();
+        for (id, name) in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).map_err(|e| e.to_string())?.flatten() {
+            let bare = name.strip_prefix("chr").unwrap_or(&name);
+            if m.regions.iter().any(|x| x == &name || x.strip_prefix("chr").unwrap_or(x) == bare) {
+                ids.insert(id);
+            }
+        }
+        loader.sr_ids = Some(ids);
+    }
     let same_regions = old_manifest.as_ref().is_some_and(|o| o.regions == m.regions);
     let order = load_order(&tables, &schema);
     m.tables.clear();
@@ -1098,7 +1124,7 @@ pub fn release_notice(dir: &Path, have: u32, what: &str, how: &str, online: bool
 pub const USAGE: &str = "\
 vep-rs db: local copies of Ensembl databases (no MySQL server needed)
 
-  vep-rs db install --species SPECIES [--assembly ASM] [--groups core,variation]
+  vep-rs db install --species SPECIES [--assembly ASM] [--groups core,variation] [--regulatory]
                     [--release N] [--regions 21,22] [--tables default|all|t1,t2|+t3]
   vep-rs db status  [--check]        installed databases and whether they are current
   vep-rs db update  [--db NAME] [--release N] [--keep_old]
@@ -1115,7 +1141,8 @@ Common options:
 Releases are Ensembl release numbers (Ensembl Genomes = Ensembl - 53).
 install fetches the core and variation databases (variation only where the
 species has one) unless --groups names others, such as otherfeatures or
-funcgen. It downloads the newest release unless --release is given. --regions
+funcgen; --regulatory adds the regulation (funcgen) database where the species
+has one, for --database --regulatory. It downloads the newest release unless --release is given. --regions
 keeps only the rows on those sequences (the full dumps are still streamed).
 update rebuilds a database for the newest release, or reloads the tables
 whose dumps changed; the old file is replaced only after the new one is
@@ -1129,7 +1156,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         let a = &args[i];
         if let Some(k) = a.strip_prefix("--") {
-            let flag = matches!(k, "quiet" | "keep_old" | "check" | "help");
+            let flag = matches!(k, "quiet" | "keep_old" | "check" | "help" | "regulatory");
             if flag {
                 opts.insert(k.into(), "1".into());
             } else {
@@ -1162,7 +1189,16 @@ pub fn cli(args: &[String]) -> Result<(), String> {
             let species = crate::dbmode::species_alias(&species);
             let default_groups = list("groups").is_empty();
             // --database reads both; a species without variation data gets core only
-            let groups = if default_groups { vec!["core".to_string(), "variation".to_string()] } else { list("groups") };
+            let mut groups = if default_groups { vec!["core".to_string(), "variation".to_string()] } else { list("groups") };
+            // --regulatory adds the regulation database, where there is one
+            let regulatory = opts.contains_key("regulatory");
+            if regulatory && !groups.iter().any(|g| g == "funcgen") {
+                groups.push("funcgen".to_string());
+            }
+            let mut optional = if default_groups { vec!["variation".to_string()] } else { vec![] };
+            if regulatory {
+                optional.push("funcgen".to_string());
+            }
             install(&InstallOpts {
                 dir,
                 sites,
@@ -1173,7 +1209,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                 release,
                 regions: list("regions"),
                 tables: opts.get("tables").cloned().unwrap_or_else(|| "default".into()),
-                optional: if default_groups { vec!["variation".to_string()] } else { vec![] },
+                optional,
                 quiet,
             })?;
             Ok(())

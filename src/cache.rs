@@ -80,6 +80,8 @@ pub struct ProteinFeature {
     pub label: String,
     pub start: i64,
     pub end: i64,
+    /// analysis_id (database mode; 0 from a cache)
+    pub analysis: i64,
 }
 
 /// What a cached transcript carries beyond the GFF transcript model.
@@ -96,6 +98,10 @@ pub struct CacheInfo {
     pub uniprot_isoform: Option<String>,
     pub gene_phenotype: bool,
     pub source_cache: Option<String>,
+    /// the stable_id of the transcript's gene object when it differs from
+    /// the gene id reported (database RefSeq transcripts report their
+    /// EntrezGene id)
+    pub gene_key: Option<String>,
     /// (code, value) of each transcript attribute.
     pub attribs: Vec<(String, String)>,
     pub protein_features: Vec<ProteinFeature>,
@@ -151,6 +157,11 @@ impl CacheDir {
     /// source's size, read from SQL.
     pub fn from_db(db: std::sync::Arc<crate::dbmode::DbMode>) -> CacheDir {
         let mut info = HashMap::new();
+        // RegFeat: with a regulation database, --regulatory reads it
+        if db.has_funcgen() {
+            info.insert("regulatory".to_string(), "1".to_string());
+            info.insert("cell_types".to_string(), db.available_cell_types().unwrap_or_default().join(","));
+        }
         if db.sift {
             info.insert("sift".to_string(), "1".to_string());
         }
@@ -327,6 +338,15 @@ impl CacheDir {
     }
 
     /// The regulatory features file of a region (`{s}-{e}_reg.gz`).
+    /// A region's regulatory and motif features: the cache's `_reg` file,
+    /// or the regulation database.
+    pub fn load_reg_region(&self, chr: &str, region: i64, cell_types: bool) -> Result<Vec<crate::regfeat::RegFeature>, String> {
+        match &self.db {
+            Some(db) => db.region_regfeats(chr, region, cell_types),
+            None => crate::regfeat::load_reg_file(&self.reg_file(chr, region)),
+        }
+    }
+
     pub fn reg_file(&self, chr: &str, region: i64) -> PathBuf {
         let s = region * self.region_size + 1;
         let e = (region + 1) * self.region_size;
@@ -455,7 +475,7 @@ fn convert_transcript(st: &Store, t: Id, chr: &str) -> Option<Transcript> {
                     [dl, hs].into_iter().flatten().filter(|s| !s.is_empty() && s != "0").collect::<Vec<_>>().join(":");
                 label = label.chars().map(|c| if c.is_whitespace() || c == ';' || c == '=' { '_' } else { c }).collect();
                 let (Some(s), Some(e)) = (st.get_int(f, "start"), st.get_int(f, "end")) else { continue };
-                info.protein_features.push(ProteinFeature { label, start: s, end: e });
+                info.protein_features.push(ProteinFeature { label, start: s, end: e, analysis: 0 });
             }
         }
         if let Some(h) = st.get(vc, "protein_function_predictions").and_then(|p| st.hash(p)) {

@@ -30,8 +30,15 @@ pub struct DbMode {
     /// parsers set it and restore it only on success, so after a lookup
     /// that warns it stays on (for the API's queries: --check_svs)
     pub include_failed: std::sync::atomic::AtomicBool,
-    pub core: Core,
+    pub core: Arc<Core>,
+    /// the otherfeatures database (RefSeq transcripts), for --refseq and
+    /// --merged
+    pub ofeat: Option<Arc<Core>>,
     pub var: Option<Arc<dyn Db>>,
+    /// the regulation (funcgen) database, for --regulatory
+    pub fg: Option<Arc<dyn Db>>,
+    /// binding matrices by dbID
+    matrices: Mutex<HashMap<i64, Arc<crate::regfeat::BindingMatrix>>>,
     /// the host named in the output header ("Connected to X on HOST")
     pub host: String,
     pub core_name: String,
@@ -49,7 +56,7 @@ pub struct DbMode {
     clinvar_source: Option<i64>,
     var_regions: Mutex<VecDeque<((String, i64), Arc<Vec<Existing>>)>>,
     /// regions built for input parsers' transcript lookups
-    tr_regions: Mutex<VecDeque<((String, i64), Arc<Vec<crate::transcript::Transcript>>)>>,
+    tr_regions: Mutex<VecDeque<((String, i64, bool), Arc<Vec<crate::transcript::Transcript>>)>>,
     /// source versions for the header (Database::Transcript/Variation info)
     pub version_data: Vec<(String, String)>,
 }
@@ -115,17 +122,34 @@ impl DbMode {
                 .max_by_key(|(_, m)| m.release);
             if let Some((p, m)) = core {
                 let var = inst.iter().find(|(_, v)| v.species == species && v.group == "variation" && v.release == m.release);
-                local = Some((p.clone(), m.db_name.clone(), var.map(|(p, v)| (p.clone(), v.db_name.clone()))));
+                let fg = inst.iter().find(|(_, v)| v.species == species && v.group == "funcgen" && v.release == m.release);
+                let of = inst.iter().find(|(_, v)| v.species == species && v.group == "otherfeatures" && v.release == m.release);
+                local = Some((
+                    p.clone(),
+                    m.db_name.clone(),
+                    var.map(|(p, v)| (p.clone(), v.db_name.clone())),
+                    fg.map(|(p, v)| (p.clone(), v.db_name.clone())),
+                    of.map(|(p, v)| (p.clone(), v.db_name.clone())),
+                ));
             }
         }
-        let (core_db, var_db, host, local_core): (Arc<dyn Db>, Option<Arc<dyn Db>>, String, Option<PathBuf>) = match local {
-            Some((cp, cn, var)) => {
+        type Conns = (Arc<dyn Db>, Option<Arc<dyn Db>>, Option<Arc<dyn Db>>, Option<Arc<dyn Db>>, String, Option<PathBuf>);
+        let (core_db, var_db, fg_db, of_db, host, local_core): Conns = match local {
+            Some((cp, cn, var, fg, of)) => {
                 let core: Arc<dyn Db> = Arc::new(Sqlite::open(&cp, &cn)?);
                 let var = match var {
                     Some((vp, vn)) => Some(Arc::new(Sqlite::open(&vp, &vn)?) as Arc<dyn Db>),
                     None => None,
                 };
-                (core, var, "local".to_string(), Some(cp))
+                let fg = match fg {
+                    Some((fp, fname)) => Some(Arc::new(Sqlite::open(&fp, &fname)?) as Arc<dyn Db>),
+                    None => None,
+                };
+                let of = match of {
+                    Some((op, oname)) => Some(Arc::new(Sqlite::open(&op, &oname)?) as Arc<dyn Db>),
+                    None => None,
+                };
+                (core, var, fg, of, "local".to_string(), Some(cp))
             }
             None => {
                 let mut o = MysqlOpts {
@@ -159,11 +183,30 @@ impl DbMode {
                     }
                     None => None,
                 };
-                (core_db, var_db, o.host.clone(), None)
+                let fg_db = match pick(&names, &species, "funcgen", &version) {
+                    Some(v) => {
+                        o.db = Some(v);
+                        Some(Arc::new(Mysql::open(&o)?) as Arc<dyn Db>)
+                    }
+                    None => None,
+                };
+                let of_db = match pick(&names, &species, "otherfeatures", &version) {
+                    Some(v) => {
+                        o.db = Some(v);
+                        Some(Arc::new(Mysql::open(&o)?) as Arc<dyn Db>)
+                    }
+                    None => None,
+                };
+                (core_db, var_db, fg_db, of_db, o.host.clone(), None)
             }
         };
-        let core = Core::open(core_db)?;
+        let core = Arc::new(Core::open(core_db, None)?);
         let core_name = core.db.name().to_string();
+        // the RefSeq transcripts' database; its sequence is the core's (dnadb)
+        let ofeat = match of_db {
+            Some(d) => Some(Arc::new(Core::open(d, Some(core.clone()))?)),
+            None => None,
+        };
         let opts = LoadOpts {
             uniprot: cfg.on("uniprot"),
             protein: cfg.on("protein"),
@@ -176,7 +219,10 @@ impl DbMode {
         let mut d = DbMode {
             include_failed: Default::default(),
             core,
+            ofeat,
             var: var_db,
+            fg: fg_db,
+            matrices: Mutex::new(HashMap::new()),
             host,
             core_name,
             local_core,
@@ -250,17 +296,41 @@ impl DbMode {
                     set(&mut info, tool, x);
                 }
             }
-            for src in ["dbSNP", "COSMIC", "ClinVar", "ESP", "HGMD-PUBLIC"] {
+            // Database::Variation::info: that source exists with --check_existing
+            for src in ["dbSNP", "COSMIC", "ClinVar", "ESP", "HGMD-PUBLIC"].into_iter().filter(|_| cfg.on("check_existing")) {
                 let rows = v.query("SELECT version FROM source WHERE name = ?", &[Val::Text(src.into())])?;
                 if let Some(x) = rows.first().and_then(|r| r[0].text()).filter(|x| !x.is_empty() && x != "0") {
                     set(&mut info, src, x);
                 }
             }
         }
+        // the RefSeq source (core_type otherfeatures, or the second source
+        // of --merged): the version of its import analysis
+        if self.opts.otherfeatures || self.opts.merged {
+            if let Some(of) = &self.ofeat {
+                let assembly = info.iter().find(|(k, _)| k == "assembly").map(|(_, v)| v.as_str()).unwrap_or("");
+                let logic = if assembly.contains("GRCh37") { "refseq_import_grch38" } else { "refseq_import" };
+                let rows = of.db.query("SELECT db_version, db_file FROM analysis WHERE logic_name = ?", &[Val::Text(logic.into())])?;
+                // CONCAT(db_version, IF(db_file IS NOT NULL, CONCAT(' - ', db_file), '')): NULL with a NULL db_version
+                if let Some(r) = rows.first() {
+                    if let Some(v) = r[0].text() {
+                        set(&mut info, "refseq", match r[1].text() {
+                            Some(f) => format!("{v} - {f}"),
+                            None => v,
+                        });
+                    }
+                }
+            }
+        }
+        // AnnotationSource::Database::RegFeat::info
+        if cfg.on("regulatory") {
+            if let Some(v) = self.regbuild_version()? {
+                set(&mut info, "regbuild", v);
+            }
+        }
         // check_sift_polyphen happens in the runner, from these versions
         self.sift &= info.iter().any(|(k, _)| k == "sift");
         self.polyphen &= info.iter().any(|(k, _)| k == "polyphen");
-        let _ = cfg;
         Ok(info)
     }
 
@@ -272,8 +342,7 @@ impl DbMode {
 
     /// Database::Transcript::get_features_by_regions_uncached for one region.
     pub fn load_region(&self, chr: &str, region: i64) -> Result<Vec<crate::transcript::Transcript>, String> {
-        let pheno = |g: &str| self.pheno_genes.contains(g);
-        let mut trs = self.core.region_transcripts(chr, region, REGION_SIZE, &self.opts, &pheno)?;
+        let mut trs = self.region_transcripts(chr, region)?;
         if self.sift || self.polyphen {
             for t in trs.iter_mut() {
                 let Some(c) = t.cache.as_mut() else { continue };
@@ -283,6 +352,44 @@ impl DbMode {
                     Arc::make_mut(c).predictions = (*preds).clone();
                 }
             }
+        }
+        Ok(trs)
+    }
+
+    /// The protein features of a transcript in the order VEP's lazy load
+    /// leaves them (Core::group_protein_features), from its database.
+    pub fn order_domains(&self, otherfeatures: bool, raw: &[crate::cache::ProteinFeature]) -> Vec<crate::cache::ProteinFeature> {
+        match (otherfeatures, &self.ofeat) {
+            (true, Some(o)) => o.group_protein_features(raw),
+            _ => self.core.group_protein_features(raw),
+        }
+    }
+
+    /// The transcript annotation sources (AnnotationSourceAdaptor): the
+    /// core_type database, and with --merged the otherfeatures one after
+    /// the core, each with its options.
+    fn tr_sources(&self) -> Vec<(&Core, LoadOpts)> {
+        let mut v = Vec::new();
+        if self.opts.otherfeatures {
+            if let Some(o) = &self.ofeat {
+                v.push((&**o, self.opts.clone()));
+            }
+        } else {
+            v.push((&*self.core, self.opts.clone()));
+            if self.opts.merged {
+                if let Some(o) = &self.ofeat {
+                    v.push((&**o, LoadOpts { otherfeatures: true, ..self.opts.clone() }));
+                }
+            }
+        }
+        v
+    }
+
+    fn region_transcripts(&self, chr: &str, region: i64) -> Result<Vec<crate::transcript::Transcript>, String> {
+        let pheno = |g: &str| self.pheno_genes.contains(g);
+        let mut trs = Vec::new();
+        for (c, o) in self.tr_sources() {
+            trs.extend(c.region_transcripts(chr, region, REGION_SIZE, &o, &pheno)?);
         }
         Ok(trs)
     }
@@ -604,14 +711,25 @@ impl DbMode {
 impl DbMode {
     /// A transcript as database mode builds it, by transcript_id.
     pub fn transcript_by_dbid(&self, id: i64) -> Result<Option<crate::transcript::Transcript>, String> {
-        let Some((chr, start)) = self.core.transcript_location(id)? else { return Ok(None) };
-        let key = (chr.clone(), (start - 1).max(0) / REGION_SIZE);
+        self.transcript_by_dbid_in(self.opts.otherfeatures, id)
+    }
+
+    /// A transcript of the core (or the otherfeatures) database by
+    /// transcript_id, built as that database's annotation source builds it.
+    pub fn transcript_by_dbid_in(&self, otherfeatures: bool, id: i64) -> Result<Option<crate::transcript::Transcript>, String> {
+        let (core, opts) = match (otherfeatures, &self.ofeat) {
+            (true, Some(o)) => (&**o, LoadOpts { otherfeatures: true, ..self.opts.clone() }),
+            _ => (&*self.core, LoadOpts { otherfeatures: false, ..self.opts.clone() }),
+        };
+        let of = otherfeatures && self.ofeat.is_some();
+        let Some((chr, start)) = core.transcript_location(id)? else { return Ok(None) };
+        let key = (chr.clone(), (start - 1).max(0) / REGION_SIZE, of);
         let cached = self.tr_regions.lock().unwrap().iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone());
         let trs = match cached {
             Some(t) => t,
             None => {
                 let pheno = |g: &str| self.pheno_genes.contains(g);
-                let t = Arc::new(self.core.region_transcripts(&chr, key.1, REGION_SIZE, &self.opts, &pheno)?);
+                let t = Arc::new(core.region_transcripts(&chr, key.1, REGION_SIZE, &opts, &pheno)?);
                 let mut c = self.tr_regions.lock().unwrap();
                 c.push_back((key, t.clone()));
                 if c.len() > 10 {
@@ -727,5 +845,191 @@ impl DbMode {
 impl DbMode {
     pub fn has_variation(&self) -> bool {
         self.var.is_some()
+    }
+}
+
+impl DbMode {
+    pub fn has_funcgen(&self) -> bool {
+        self.fg.is_some()
+    }
+
+    /// RegFeat::get_available_cell_types: the short names of the current
+    /// regulatory build's epigenomes, spaces made underscores, sorted.
+    pub fn available_cell_types(&self) -> Result<Vec<String>, String> {
+        let Some(fg) = &self.fg else { return Ok(vec![]) };
+        let rows = fg.query(
+            "SELECT e.short_name FROM regulatory_build rb \
+             JOIN regulatory_build_epigenome rbe ON rbe.regulatory_build_id = rb.regulatory_build_id \
+             JOIN epigenome e ON e.epigenome_id = rbe.epigenome_id WHERE rb.is_current = 1",
+            &[],
+        )?;
+        let mut v: Vec<String> = rows.iter().filter_map(|r| r[0].text()).map(|s| s.replace(' ', "_")).collect();
+        v.sort();
+        Ok(v)
+    }
+
+    /// RegFeat::info: meta regbuild.version, else the first build's version.
+    pub fn regbuild_version(&self) -> Result<Option<String>, String> {
+        let Some(fg) = &self.fg else { return Ok(None) };
+        let m = fg.query("SELECT meta_value FROM meta WHERE meta_key = 'regbuild.version'", &[])?;
+        if let Some(v) = m.first().and_then(|r| r[0].text()).filter(|v| !v.is_empty() && v != "0") {
+            return Ok(Some(v));
+        }
+        Ok(fg.query("SELECT version FROM regulatory_build", &[])?.first().and_then(|r| r[0].text()))
+    }
+
+    /// The meta_coord max_length of a feature table (None: the table has
+    /// no coordinate system, so the API finds no features in it).
+    fn fg_max_len(fg: &Arc<dyn Db>, table: &str) -> Result<Option<Option<i64>>, String> {
+        let r = fg.query("SELECT max_length FROM meta_coord WHERE table_name = ?", &[Val::Text(table.into())])?;
+        Ok(r.first().map(|r| r[0].int().filter(|&x| x > 0)))
+    }
+
+    fn binding_matrix(&self, fg: &Arc<dyn Db>, id: i64) -> Result<Option<Arc<crate::regfeat::BindingMatrix>>, String> {
+        if let Some(m) = self.matrices.lock().unwrap().get(&id) {
+            return Ok(Some(m.clone()));
+        }
+        let Some(row) = fg.query("SELECT stable_id FROM binding_matrix WHERE binding_matrix_id = ?", &[Val::Int(id)])?.into_iter().next() else {
+            return Ok(None);
+        };
+        let mut freqs: std::collections::BTreeMap<i64, [f64; 4]> = std::collections::BTreeMap::new();
+        for r in fg.query("SELECT position, nucleotide, frequency FROM binding_matrix_frequencies WHERE binding_matrix_id = ?", &[Val::Int(id)])? {
+            let e = freqs.entry(i(&r[0])).or_insert([0.0; 4]);
+            let k = match r[1].text().as_deref() {
+                Some("A") => 0,
+                Some("C") => 1,
+                Some("G") => 2,
+                Some("T") => 3,
+                _ => continue,
+            };
+            e[k] = r[2].real().unwrap_or(0.0);
+        }
+        // TranscriptionFactorComplexAdaptor::fetch_all_by_BindingMatrix
+        let ids: Vec<i64> = fg
+            .query(
+                &format!(
+                    "SELECT transcription_factor_complex_id FROM binding_matrix_transcription_factor_complex b WHERE binding_matrix_id = ?{}",
+                    fg.natural_order("b")
+                ),
+                &[Val::Int(id)],
+            )?
+            .iter()
+            .map(|r| i(&r[0]))
+            .collect();
+        let mut tfs = Vec::new();
+        if !ids.is_empty() {
+            let list = ids.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",");
+            for r in fg.query(
+                &format!(
+                    "SELECT display_name FROM transcription_factor_complex WHERE transcription_factor_complex_id IN ({list}) ORDER BY transcription_factor_complex_id"
+                ),
+                &[],
+            )? {
+                tfs.push(r[0].text().unwrap_or_default());
+            }
+        }
+        let m = Arc::new(crate::regfeat::BindingMatrix::new(row[0].text().unwrap_or_default(), &freqs, tfs));
+        self.matrices.lock().unwrap().insert(id, m.clone());
+        Ok(Some(m))
+    }
+
+    /// Database::RegFeat::get_features_by_regions_uncached for one region:
+    /// the regulatory features of the current build (but not epigenetically
+    /// modified regions), then the motif features. A region with no
+    /// current regulatory feature yields nothing at all: the adaptor then
+    /// returns undef and VEP skips the region's motifs too.
+    pub fn region_regfeats(&self, chr: &str, region: i64, cell_types: bool) -> Result<Vec<crate::regfeat::RegFeature>, String> {
+        let Some(fg) = self.fg.clone() else { return Ok(vec![]) };
+        let Some(sr) = self.core.region(chr) else { return Ok(vec![]) };
+        let (s, e) = ((region * REGION_SIZE + 1).max(1), ((region + 1) * REGION_SIZE).min(sr.length));
+        if s > e {
+            return Ok(vec![]);
+        }
+        let mut out = Vec::new();
+        let Some(rf_max) = Self::fg_max_len(&fg, "regulatory_feature")? else { return Ok(out) };
+        let min_start = rf_max.map(|m| format!(" AND rf.seq_region_start >= {}", s - m)).unwrap_or_default();
+        let rows = fg.query(
+            &format!(
+                "SELECT rf.regulatory_feature_id, rf.seq_region_start, rf.seq_region_end, rf.seq_region_strand, rf.stable_id, ft.so_term \
+                 FROM regulatory_feature rf JOIN regulatory_build rb ON rf.regulatory_build_id = rb.regulatory_build_id \
+                 LEFT JOIN feature_type ft ON ft.feature_type_id = rf.feature_type_id \
+                 WHERE rb.is_current = 1 AND rf.seq_region_id = ? AND rf.seq_region_start <= ? AND rf.seq_region_end >= ?{min_start}{}",
+                fg.order_by("rf.seq_region_start, rf.regulatory_feature_id")
+            ),
+            &[Val::Int(sr.id), Val::Int(e), Val::Int(s)],
+        )?;
+        if rows.is_empty() {
+            return Ok(out);
+        }
+        for r in rows {
+            let id = i(&r[0]);
+            if r[5].text().as_deref() == Some("epigenetically_modified_region") {
+                continue;
+            }
+            let mut cts = Vec::new();
+            if cell_types {
+                for a in fg.query(
+                    &format!(
+                        "SELECT e.short_name, ra.activity FROM regulatory_activity ra JOIN epigenome e ON e.epigenome_id = ra.epigenome_id \
+                         WHERE ra.regulatory_feature_id = ?{}",
+                        fg.natural_order("ra")
+                    ),
+                    &[Val::Int(id)],
+                )? {
+                    let k = a[0].text().unwrap_or_default().replace(' ', "_");
+                    let v = a[1].text().unwrap_or_default();
+                    match cts.iter_mut().find(|(x, _): &&mut (String, String)| *x == k) {
+                        Some(c) => c.1 = v,
+                        None => cts.push((k, v)),
+                    }
+                }
+                cts.sort();
+            }
+            out.push(crate::regfeat::RegFeature {
+                stable_id: r[4].text().unwrap_or_default(),
+                db_id: id,
+                start: i(&r[1]),
+                end: i(&r[2]),
+                strand: i(&r[3]),
+                kind: "RegulatoryFeature".into(),
+                // FeatureType objects carry no so_name: no BIOTYPE
+                feature_type: None,
+                cell_types: cts,
+                ord: 0,
+                occ: vec![],
+                matrix: None,
+                biotype_undef: true,
+            });
+        }
+        let Some(mf_max) = Self::fg_max_len(&fg, "motif_feature")? else { return Ok(out) };
+        let min_start = mf_max.map(|m| format!(" AND mf.seq_region_start >= {}", s - m)).unwrap_or_default();
+        let rows = fg.query(
+            &format!(
+                "SELECT mf.motif_feature_id, mf.seq_region_start, mf.seq_region_end, mf.seq_region_strand, mf.stable_id, mf.binding_matrix_id \
+                 FROM motif_feature mf WHERE mf.seq_region_id = ? AND mf.seq_region_start <= ? AND mf.seq_region_end >= ?{min_start} \
+                 ORDER BY mf.seq_region_id, mf.seq_region_start, mf.seq_region_end, mf.motif_feature_id"
+            ),
+            &[Val::Int(sr.id), Val::Int(e), Val::Int(s)],
+        )?;
+        for r in rows {
+            // OutputFactory skips a motif without a binding matrix
+            let Some(matrix) = self.binding_matrix(&fg, i(&r[5]))? else { continue };
+            let matrix = Some(matrix);
+            out.push(crate::regfeat::RegFeature {
+                stable_id: r[4].text().unwrap_or_default(),
+                db_id: i(&r[0]),
+                start: i(&r[1]),
+                end: i(&r[2]),
+                strand: i(&r[3]),
+                kind: "MotifFeature".into(),
+                feature_type: None,
+                cell_types: vec![],
+                ord: 0,
+                occ: vec![],
+                matrix,
+                biotype_undef: false,
+            });
+        }
+        Ok(out)
     }
 }

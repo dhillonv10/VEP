@@ -280,6 +280,16 @@ impl<V> PHash<V> {
     pub fn new() -> Self {
         Self::default()
     }
+    /// An empty hash with an allocated bucket array of `n` (a power of two)
+    /// buckets: a lexical `my %h` that Perl reuses from an earlier call keeps
+    /// the array it grew to then (hv_clear does not shrink it).
+    pub fn with_buckets(n: usize) -> Self {
+        PHash { buckets: vec![Vec::new(); n.max(8).next_power_of_two()], ..Self::default() }
+    }
+    /// The size of the bucket array (8 before the first key).
+    pub fn bucket_count(&self) -> usize {
+        self.buckets.len().max(8)
+    }
     pub fn len(&self) -> usize {
         self.keys
     }
@@ -399,6 +409,16 @@ pub fn key_order<S: AsRef<str>>(list: &[S]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reused_pad_hash() {
+        // sub f { my %h; $h{$_}=1 for @_; join(" ", keys %h) } after a call
+        // with 20 keys, the array has 32 buckets
+        let mut h: PHash<u8> = PHash::with_buckets(32);
+        for k in ["8530488", "8532324", "YAL067W-A", "YAL068C", "YAL068W-A", "YAL069W"] {
+            h.insert(k, 1);
+        }
+        assert_eq!(h.keys().join(" "), "YAL068C YAL069W YAL068W-A YAL067W-A 8532324 8530488");
+    }
     #[test]
     fn small_set() {
         // PERL_HASH_SEED=0 PERL_PERTURB_KEYS=0 perl -e 'my %h=map{$_=>1} qw(a b c d e f g h); print join(",",keys %h)'

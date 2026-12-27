@@ -505,7 +505,29 @@ impl InputParser {
         }
         let db = self.db.clone().expect("db");
         let max = self.max_sv_size;
-        match crate::dbinput::hgvs(&db, &hgvs, self.ambiguous_hgvs, self.lookup_ref, max) {
+        // the core_type group first, then the other; NM_/XM_ notations
+        // skip the core
+        let groups: &[bool] = if db.opts.otherfeatures { &[true, false] } else { &[false, true] };
+        let mut found: Vec<Vf> = Vec::new();
+        let mut errors: Vec<crate::dbinput::HgvsErr> = Vec::new();
+        for &of in groups {
+            if !of && (hgvs.contains("NM_") || hgvs.contains("XM_")) {
+                continue;
+            }
+            match crate::dbinput::hgvs(&db, &hgvs, self.ambiguous_hgvs, self.lookup_ref, max, of) {
+                Ok(v) => found.extend(v),
+                Err(e) => {
+                    if !errors.iter().any(|x| x.text() == e.text()) {
+                        errors.push(e);
+                    }
+                }
+            }
+            if !found.is_empty() {
+                break;
+            }
+        }
+        let res = if !found.is_empty() || errors.is_empty() { Ok(found) } else { Err(errors) };
+        match res {
             Ok(mut vfs) if !vfs.is_empty() => {
                 if regex::Regex::new(r":[cnp]\.").unwrap().is_match(&hgvs) && !regex::Regex::new(r"^(ENS|[NX][CGMRP]_|LRG_)").unwrap().is_match(&hgvs) {
                     let r = hgvs.split(':').next().unwrap_or("");
@@ -521,12 +543,12 @@ impl InputParser {
                 post_process(vfs, self.minimal)
             }
             Ok(_) => vec![],
-            Err(e) => {
+            Err(errs) => {
                 let size = format!("Region requested must be smaller than {max}");
-                let detail = if matches!(&e, crate::dbinput::HgvsErr::Throw(m) if *m == size) {
+                let detail = if matches!(&errs[0], crate::dbinput::HgvsErr::Throw(m) if *m == size) {
                     format!("MSG: {size}. This value can be adjusted with --max_sv_size.")
                 } else {
-                    e.text()
+                    errs.iter().map(|e| e.text()).collect::<Vec<_>>().join("\n")
                 };
                 w.msgs.push(format!("WARNING: Unable to parse HGVS notation '{hgvs}'\n{detail}"));
                 vec![]

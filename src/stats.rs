@@ -17,6 +17,8 @@ pub struct Stats {
     pub allele_changes: HashMap<String, u64>,
     pub consequences: HashMap<String, u64>,
     pub transcripts: HashSet<String>,
+    /// Feature of every RegulatoryFeature line
+    pub regfeats: HashSet<String>,
     pub genes: HashSet<String>,
     pub protein_pos: HashMap<i64, u64>,
     pub filtered_variants: u64,
@@ -48,6 +50,7 @@ impl Stats {
         add(&mut self.sift, o.sift);
         add(&mut self.polyphen, o.polyphen);
         self.transcripts.extend(o.transcripts);
+        self.regfeats.extend(o.regfeats);
         self.genes.extend(o.genes);
         for (k, v) in o.protein_pos {
             *self.protein_pos.entry(k).or_default() += v;
@@ -98,6 +101,8 @@ impl Stats {
         if let (Some(V::S(ft)), Some(V::S(f))) = (h.get("Feature_type"), h.get("Feature")) {
             if ft == "Transcript" {
                 self.transcripts.insert(f.clone());
+            } else if ft == "RegulatoryFeature" && !f.is_empty() {
+                self.regfeats.insert(f.clone());
             }
         }
         if let Some((ctx, ti)) = ctx.and_then(|c| c.at(a)) {
@@ -342,7 +347,17 @@ impl Stats {
             ["Novel / existing variants".into(), existing],
             ["Overlapped genes".into(), self.genes.len().to_string()],
             ["Overlapped transcripts".into(), self.transcripts.len().to_string()],
-            ["Overlapped regulatory features".into(), if info.regulatory { "0".into() } else { "-".into() }],
+            // $stats->{regulatoryfeature} || ($self->param('regulatory') ? 0 : '-')
+            [
+                "Overlapped regulatory features".into(),
+                if !self.regfeats.is_empty() {
+                    self.regfeats.len().to_string()
+                } else if info.regulatory {
+                    "0".into()
+                } else {
+                    "-".into()
+                },
+            ],
         ]
     }
 

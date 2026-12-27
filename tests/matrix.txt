@@ -534,3 +534,37 @@ fx_ids             | yeast/fixture_ids.txt | --no_stats --format id --check_exis
 fx_ids_mysql       | yeast/fixture_ids.txt | --no_stats --format id --symbol | ydb
 fx_caid            | yeast/fixture_caid.txt | --no_stats --check_existing | ydbl
 fx_caid_mysql      | yeast/fixture_caid.txt | --no_stats | ydb
+rg_default         | yeast/regfix.vcf | --no_stats --regulatory | ydb
+rg_local           | yeast/regfix.vcf | --no_stats --regulatory | ydbl
+rg_cells           | yeast/regfix.vcf | --no_stats --regulatory --cell_type Fix-A,Fix_B --biotype | ydbl
+rg_every           | yeast/regfix.vcf | --no_stats --everything --cell_type Fix_B | ydb
+rg_vcf             | yeast/regfix.vcf | --no_stats --vcf --regulatory --cell_type Fix-A | ydbl
+rg_json            | yeast/regfix.vcf | --no_stats --json --regulatory --cell_type Fix-A,Fix_B | ydbl
+rg_tab             | yeast/regfix.vcf | --no_stats --tab --regulatory --fields Uploaded_variation,Location,Allele,Feature,Feature_type,Consequence,MOTIF_NAME,MOTIF_POS,HIGH_INF_POS,MOTIF_SCORE_CHANGE,TRANSCRIPTION_FACTORS,STRAND,BIOTYPE,CELL_TYPE | ydbl
+rg_pick           | yeast/regfix.vcf | --no_stats --regulatory --pick | ydbl
+rg_most_severe     | yeast/regfix.vcf | --no_stats --regulatory --most_severe | ydbl
+rg_cache_online    | yeast/regfix.vcf | --no_stats --regulatory | yeast_online
+rg_stats           | yeast/regfix.vcf | --stats_text --stats_file STATSFILE --regulatory | ydbl
+rg_badcell         | yeast/regfix.vcf | --no_stats --regulatory --cell_type Nope | ydbl
+rg_minimal         | yeast/regfix.vcf | --no_stats --regulatory --minimal --allele_number | ydbl
+rf_refseq          | yeast/refseqfix.vcf | --no_stats --refseq --symbol --protein --biotype | ydb
+rf_refseq_local    | yeast/refseqfix.vcf | --no_stats --refseq --symbol --protein --biotype | ydbl
+rf_merged          | yeast/refseqfix.vcf | --no_stats --merged --symbol --protein --biotype | ydb
+rf_merged_local    | yeast/refseqfix.vcf | --no_stats --merged --symbol --protein --biotype | ydbl
+rf_merged_pick     | yeast/refseqfix.vcf | --no_stats --merged --pick | ydbl
+rf_merged_porder   | yeast/refseqfix.vcf | --no_stats --merged --flag_pick_allele --pick_order refseq,canonical,length | ydbl
+rf_refseq_hgvs     | yeast/refseqfix.vcf | --no_stats --refseq --hgvs --symbol | ydbl
+rf_refseq_every    | yeast/refseqfix.vcf | --no_stats --refseq --everything | ydb
+rf_merged_every    | yeast/refseqfix.vcf | --no_stats --merged --everything | ydbl
+rf_merged_json     | yeast/refseqfix.vcf | --no_stats --merged --json --symbol --hgvs | ydbl
+rf_merged_tab      | yeast/refseqfix.vcf | --no_stats --merged --tab --fields Uploaded_variation,Feature,SOURCE,SYMBOL,SYMBOL_SOURCE,Gene,HGNC_ID | ydbl
+rf_refseq_xref     | yeast/refseqfix.vcf | --no_stats --refseq --xref_refseq --ccds --canonical --uniprot | ydbl
+rf_merged_per_gene | yeast/refseqfix.vcf | --no_stats --merged --per_gene --symbol | ydbl
+rf_refseq_all      | yeast/refseqfix.vcf | --no_stats --refseq --all_refseq --symbol | ydbl
+rf_refseq_stats    | yeast/refseqfix.vcf | --stats_text --stats_file STATSFILE --refseq | ydbl
+rf_merged_vcf      | yeast/refseqfix.vcf | --no_stats --merged --vcf --symbol | ydbl
+rf_hgvs_in         | yeast/refseq_hgvs.txt | --no_stats --format hgvs --symbol | ydb
+rf_hgvs_in_local   | yeast/refseq_hgvs.txt | --no_stats --format hgvs --symbol | ydbl
+rf_hgvs_in_refseq  | yeast/refseq_hgvs.txt | --no_stats --format hgvs --refseq --symbol | ydbl
+rf_hgvs_in_merged  | yeast/refseq_hgvs.txt | --no_stats --format hgvs --merged --symbol --hgvs | ydbl
+rf_hgvs_in_amb     | yeast/refseq_hgvs.txt | --no_stats --format hgvs --refseq --ambiguous_hgvs | ydb

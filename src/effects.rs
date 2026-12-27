@@ -372,6 +372,9 @@ pub struct TvaOut {
     pub cds_end: Option<i64>,
     /// _pre_consequence_predicates coding
     pub coding: bool,
+    /// MotifFeatureVariationAllele: motif position, informative position
+    /// and score change
+    pub motif: Option<crate::regfeat::MotifAllele>,
 }
 
 pub fn format_coords(s: Option<i64>, e: Option<i64>) -> String {

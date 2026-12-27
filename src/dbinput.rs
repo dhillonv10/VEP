@@ -643,7 +643,16 @@ fn pick_likely(trs: Vec<crate::transcript::Transcript>) -> Vec<crate::transcript
 
 /// VariationFeatureAdaptor::fetch_by_hgvs_notation (multiple_ok: the
 /// fetch_all_possible_ form).
-pub fn hgvs(db: &DbMode, input: &str, multiple_ok: bool, replace_ref: bool, max_size: i64) -> HResult<Vec<Vf>> {
+/// VariationFeatureAdaptor::fetch_by_hgvs_notation with the slice and
+/// transcript adaptors of one database group (`otherfeatures`: the RefSeq
+/// database, or the core's when there is none, as the adaptor falls back
+/// to its dnadb).
+pub fn hgvs(db: &DbMode, input: &str, multiple_ok: bool, replace_ref: bool, max_size: i64, otherfeatures: bool) -> HResult<Vec<Vf>> {
+    let core: &crate::dbcore::Core = match (otherfeatures, &db.ofeat) {
+        (true, Some(o)) => o,
+        _ => &db.core,
+    };
+    let of = otherfeatures && db.ofeat.is_some();
     let mut h = re(r"\(.+\):").replace(input, ":").into_owned();
     h = re(r"\(p\..+\)").replace(&h, "").into_owned();
     let Some(c) = re(r"(?i)^([^:]+):.*?([cgmnrp]?)\.?(.*?[*\-0-9]+.*)$").captures(&h) else {
@@ -671,7 +680,7 @@ pub fn hgvs(db: &DbMode, input: &str, multiple_ok: bool, replace_ref: bool, max_
         reference = re(r"\.\d+").replace_all(&reference, "").into_owned();
     }
     let comp = Comp { hgvs: &h, reference: &reference, typ: &typ, desc: &desc, replace_ref };
-    let tr = |id: i64| -> HResult<Option<crate::transcript::Transcript>> { db.transcript_by_dbid(id).map_err(HgvsErr::Throw) };
+    let tr = |id: i64| -> HResult<Option<crate::transcript::Transcript>> { db.transcript_by_dbid_in(of, id).map_err(HgvsErr::Throw) };
     let collect = |ids: Vec<i64>| -> HResult<Vec<crate::transcript::Transcript>> {
         let mut v = Vec::new();
         for id in ids {
@@ -684,15 +693,15 @@ pub fn hgvs(db: &DbMode, input: &str, multiple_ok: bool, replace_ref: bool, max_
     let dberr = HgvsErr::Throw;
     let lt = typ.to_ascii_lowercase();
     if lt == "c" || lt == "n" {
-        let found = db.core.transcript_id_by_stable_id(&reference).map_err(dberr)?;
+        let found = core.transcript_id_by_stable_id(&reference).map_err(dberr)?;
         let mut trs = Vec::new();
         if found.is_none() && (reference.contains("NM_") || reference.contains("XM_")) {
-            trs = collect(db.core.transcript_ids_by_external_name(&reference, None).map_err(dberr)?)?;
+            trs = collect(core.transcript_ids_by_external_name(&reference, None).map_err(dberr)?)?;
         }
         match found {
             Some(id) => trs.extend(tr(id)?),
             None => {
-                let g = collect(db.core.gene_transcript_ids(&reference).map_err(dberr)?)?;
+                let g = collect(core.gene_transcript_ids(&reference).map_err(dberr)?)?;
                 trs.extend(if multiple_ok { g } else { pick_likely(g) });
             }
         }
@@ -728,7 +737,7 @@ pub fn hgvs(db: &DbMode, input: &str, multiple_ok: bool, replace_ref: bool, max_
         if end - start >= max_size {
             return throw(format!("Region requested must be smaller than {max_size}"));
         }
-        let chr = db.core.region(&reference).map(|r| r.name.clone());
+        let chr = core.region(&reference).map(|r| r.name.clone());
         let (ra, aa) = hgvs_alleles(&h)?;
         return Ok(vec![from_components(db, &comp, chr.as_deref(), ra, aa, start, end, 1)?]);
     }
@@ -736,22 +745,22 @@ pub fn hgvs(db: &DbMode, input: &str, multiple_ok: bool, replace_ref: bool, max_
         if re(r"[A-Za-z]+[0-9]+[A-Za-z]+fs").is_match(&desc) {
             return throw("Frameshifts are not supported for HGVS protein input");
         }
-        let found = db.core.transcript_id_by_translation_stable_id(&reference).map_err(dberr)?;
+        let found = core.transcript_id_by_translation_stable_id(&reference).map_err(dberr)?;
         let mut trs = Vec::new();
         if found.is_none() && ["NP", "XP", "NM"].iter().any(|x| reference.contains(x)) {
-            trs = collect(db.core.transcript_ids_by_external_name(&reference, None).map_err(dberr)?)?;
+            trs = collect(core.transcript_ids_by_external_name(&reference, None).map_err(dberr)?)?;
         }
         match found {
             Some(id) => trs.extend(tr(id)?),
             None if reference.contains("ENST") => {
-                if let Some(id) = db.core.transcript_id_by_stable_id(&reference).map_err(dberr)? {
+                if let Some(id) = core.transcript_id_by_stable_id(&reference).map_err(dberr)? {
                     trs.extend(tr(id)?);
                 }
             }
             None => {
-                trs.extend(collect(db.core.transcript_ids_by_external_name(&reference, Some("Uniprot/SWISSPROT")).map_err(dberr)?)?);
+                trs.extend(collect(core.transcript_ids_by_external_name(&reference, Some("Uniprot/SWISSPROT")).map_err(dberr)?)?);
                 if trs.is_empty() {
-                    trs.extend(collect(db.core.gene_transcript_ids(&reference).map_err(dberr)?)?);
+                    trs.extend(collect(core.gene_transcript_ids(&reference).map_err(dberr)?)?);
                 }
             }
         }

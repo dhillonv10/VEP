@@ -419,6 +419,16 @@ struct CacheState {
     gencode_primary: bool,
     source_type: String,
     all_refseq: bool,
+    /// database mode with --merged: the core's and the otherfeatures
+    /// database's transcripts are separate annotation sources
+    db_merged: bool,
+    /// database mode: VEP's in-memory regions of the last buffer, each with
+    /// the generation of its transcript objects (db_lazy_domains)
+    perl_regions: HashMap<(String, i64), u64>,
+    perl_gen: u64,
+    /// protein features as each transcript object's lazy load ordered them,
+    /// by (generation, dbID, from the otherfeatures database)
+    lazy_domains: HashMap<(u64, i64, bool), Arc<Vec<crate::cache::ProteinFeature>>>,
 }
 
 impl CacheState {
@@ -458,6 +468,10 @@ impl CacheState {
             gencode_primary: cfg.on("gencode_primary"),
             source_type: source_type.to_string(),
             all_refseq: cfg.on("all_refseq"),
+            db_merged: cfg.on("database") && cfg.on("merged"),
+            perl_regions: HashMap::new(),
+            perl_gen: 0,
+            lazy_domains: HashMap::new(),
         })
     }
 
@@ -510,12 +524,24 @@ fn mt_refseq_id(s: &str) -> bool {
     r.len() >= 3 && r.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
 }
 
-/// AnnotationType::Transcript::merge_features: one copy of each transcript
-/// (by dbID), HGNC ids shared across transcripts of a symbol, and for
-/// RefSeq/merged caches one transcript per stable id.
-fn merge_features(trs: Vec<Transcript>) -> Vec<Transcript> {
+/// AnnotationType::Transcript::merge_features, for the transcripts of one
+/// annotation source: one copy of each transcript (by dbID), HGNC ids
+/// shared across transcripts of a symbol, and for a RefSeq or merged source
+/// gene symbols shared across a gene's transcripts and one transcript per
+/// stable id.
+fn merge_features(trs: Vec<Transcript>, refseq: bool) -> Vec<Transcript> {
+    // Perl's ||=: a value that is set and true
+    fn truthy(v: &Option<String>) -> bool {
+        v.as_deref().is_some_and(|s| !s.is_empty() && s != "0")
+    }
+    fn gene_key(t: &Transcript) -> String {
+        let c = t.cache.as_ref().unwrap();
+        c.gene_key.clone().or_else(|| t.gene_id.clone()).unwrap_or_default()
+    }
     let mut seen = HashSet::new();
     let mut hgnc: HashMap<String, String> = HashMap::new();
+    type Stuff = (Option<String>, Option<String>, Option<String>);
+    let mut stuff: HashMap<String, Stuff> = HashMap::new();
     let mut out = Vec::new();
     for t in trs {
         let c = t.cache.as_ref().unwrap();
@@ -525,19 +551,75 @@ fn merge_features(trs: Vec<Transcript>) -> Vec<Transcript> {
         if let (Some(s), Some(h)) = (&t.symbol, &c.hgnc_id) {
             hgnc.insert(s.clone(), h.clone());
         }
+        if refseq {
+            let e = stuff.entry(gene_key(&t)).or_default();
+            for (dst, src) in [(&mut e.0, &t.symbol), (&mut e.1, &c.symbol_source), (&mut e.2, &c.hgnc_id)] {
+                if !truthy(dst) {
+                    *dst = src.clone();
+                }
+            }
+        }
         out.push(t);
     }
     for t in out.iter_mut() {
+        let mut nc = (**t.cache.as_ref().unwrap()).clone();
         if let Some(h) = t.symbol.as_ref().and_then(|s| hgnc.get(s)) {
-            let c = t.cache.as_ref().unwrap();
-            if c.hgnc_id.as_ref() != Some(h) {
-                let mut nc = (**c).clone();
-                nc.hgnc_id = Some(h.clone());
-                t.cache = Some(Arc::new(nc));
+            nc.hgnc_id = Some(h.clone());
+        }
+        if refseq {
+            if let Some(e) = stuff.get(&gene_key(t)) {
+                if !truthy(&t.symbol) {
+                    t.symbol = e.0.clone();
+                }
+                if !truthy(&nc.symbol_source) {
+                    nc.symbol_source = e.1.clone();
+                }
+                if !truthy(&nc.hgnc_id) {
+                    nc.hgnc_id = e.2.clone();
+                }
             }
         }
+        let c = t.cache.as_ref().unwrap();
+        if c.hgnc_id != nc.hgnc_id || c.symbol_source != nc.symbol_source {
+            t.cache = Some(Arc::new(nc));
+        }
     }
-    out
+    if !refseq {
+        return out;
+    }
+    // one transcript per stable id: the one from source 'ensembl', else the
+    // lowest dbID
+    let mut by_id: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, t) in out.iter().enumerate() {
+        by_id.entry(t.id.clone()).or_default().push(i);
+    }
+    let mut keep = vec![false; out.len()];
+    let mut done = HashSet::new();
+    for t in &out {
+        if !done.insert(t.id.clone()) {
+            continue;
+        }
+        let all = &by_id[&t.id];
+        let k = if all.len() == 1 {
+            all[0]
+        } else if let Some(&e) = all.iter().find(|&&i| out[i].source == "ensembl") {
+            e
+        } else {
+            *all.iter().min_by_key(|&&i| out[i].cache.as_ref().unwrap().db_id).unwrap()
+        };
+        keep[k] = true;
+    }
+    // @new is in the order of first appearance of each stable id
+    let mut firsts: Vec<(usize, usize)> = Vec::new();
+    let mut seen_id = HashSet::new();
+    for (i, t) in out.iter().enumerate() {
+        if seen_id.insert(t.id.clone()) {
+            let k = (0..out.len()).find(|&k| keep[k] && out[k].id == t.id).unwrap();
+            firsts.push((i, k));
+        }
+    }
+    let mut slots: Vec<Option<Transcript>> = out.into_iter().map(Some).collect();
+    firsts.into_iter().map(|(_, k)| slots[k].take().unwrap()).collect()
 }
 
 impl Runner {
@@ -571,6 +653,14 @@ impl Runner {
                 if let Some(w) = db.release_notice(Path::new(&dir), !cfg.on("offline")) {
                     eprint!("{w}");
                 }
+            }
+            // a local copy without a regulation database annotates no
+            // regulatory features, where the Ensembl server would
+            if cfg.on("regulatory") && !db.has_funcgen() && db.local_core.is_some() && !cfg.on("quiet") {
+                let sp = crate::dbmode::species_alias(cfg.str_or("species", "homo_sapiens"));
+                eprintln!(
+                    "WARNING: --regulatory: no regulation (funcgen) database is installed for {sp}, so no regulatory features will be reported; add one with: vep-rs db install --species {sp} --regulatory"
+                );
             }
             cache = Some(CacheState::new(crate::cache::CacheDir::from_db(db.clone()), &cfg)?);
             dbmode = Some(db);
@@ -858,6 +948,105 @@ impl Runner {
         v
     }
 
+    /// Database mode with --domains: the order of each transcript's protein
+    /// features depends on when VEP lazy-loads it (Core::
+    /// group_protein_features). This replays VEP's per-buffer walk: regions
+    /// kept from the last buffer, then new ones (fresh transcript objects),
+    /// their transcripts filtered by the buffer's span, merged per source,
+    /// and each one with an overlapping variant lazy-loaded once per object.
+    fn db_lazy_domains(&mut self, vfs: &[Vf]) {
+        if !self.oc.domains || self.cache.as_ref().is_none_or(|c| c.dir.db.is_none()) {
+            return;
+        }
+        let ud = self.oc.up.max(self.oc.down);
+        let (up, down) = (self.oc.up, self.oc.down);
+        let mut spans_all: Vec<Vec<(String, i64, i64)>> = Vec::new();
+        let mut pos: Vec<(String, i64, i64)> = Vec::new();
+        for vf in vfs.iter().filter(|v| !v.vep_skip) {
+            let mut spans = vec![(vf.chr.clone(), vf.start, vf.end)];
+            for b in of::sv_breakends(vf) {
+                spans.push((b.chr.clone(), b.pos, b.pos));
+            }
+            spans_all.push(spans.into_iter().filter_map(|(c, s, e)| Some((self.chrom_key(&c)?, s, e))).collect());
+        }
+        for vf in vfs {
+            if let Some(k) = self.chrom_key(&vf.chr) {
+                pos.push((k, vf.start.min(vf.end), vf.start.max(vf.end)));
+            }
+        }
+        let cache = self.cache.as_mut().unwrap();
+        let db = cache.dir.db.clone().unwrap();
+        if db.opts.no_prefetch {
+            return;
+        }
+        // get_all_regions_by_InputBuffer
+        let mut order: Vec<(String, i64)> = Vec::new();
+        let mut min_max: HashMap<String, (i64, i64)> = HashMap::new();
+        for spans in spans_all {
+            for (k, s, e) in spans {
+                let mm = min_max.entry(k.clone()).or_insert((10_000_000_000, 0));
+                mm.0 = mm.0.min(s);
+                mm.1 = mm.1.max(e);
+                for r in cache.dir.regions(s, e, ud) {
+                    if !order.iter().any(|(x, y)| *x == k && *y == r) {
+                        order.push((k.clone(), r));
+                    }
+                }
+            }
+        }
+        // cached regions keep their objects; the others are loaded afresh
+        let mut gens: Vec<((String, i64), u64)> = Vec::new();
+        let (cached, fresh): (Vec<_>, Vec<_>) = order.iter().cloned().partition(|k| cache.perl_regions.contains_key(k));
+        for k in cached {
+            let g = cache.perl_regions[&k];
+            gens.push((k, g));
+        }
+        for k in fresh {
+            cache.perl_gen += 1;
+            gens.push((k, cache.perl_gen));
+        }
+        let refseq_all = db.opts.otherfeatures;
+        let mut assign: HashMap<(i64, bool), Arc<Vec<crate::cache::ProteinFeature>>> = HashMap::new();
+        for source in [false, true] {
+            let mut seen = HashSet::new();
+            for ((chr, r), g) in &gens {
+                let Some(trs) = cache.loaded.get(chr).and_then(|m| m.get(r)) else { continue };
+                let (lo, hi) = min_max[chr];
+                for t in trs {
+                    let c = t.cache.as_ref().unwrap();
+                    let of = refseq_all || c.source_cache.as_deref() == Some("RefSeq");
+                    if of != source || t.end < lo - ud || t.start > hi + ud || !seen.insert(c.db_id) {
+                        continue;
+                    }
+                    let (fs, fe) = if t.strand == 1 { (t.start - up, t.end + down) } else { (t.start - down, t.end + up) };
+                    if !pos.iter().any(|(pc, s, e)| pc == chr && *s <= fe && *e >= fs) {
+                        continue;
+                    }
+                    let res = cache
+                        .lazy_domains
+                        .entry((*g, c.db_id, of))
+                        .or_insert_with(|| Arc::new(db.order_domains(of, &c.protein_features)))
+                        .clone();
+                    assign.insert((c.db_id, of), res);
+                }
+            }
+        }
+        let live: HashSet<u64> = gens.iter().map(|(_, g)| *g).collect();
+        cache.lazy_domains.retain(|(g, _, _), _| live.contains(g));
+        cache.perl_regions = gens.into_iter().collect();
+        for cd in self.chroms.values_mut() {
+            for t in cd.index.transcripts.iter_mut() {
+                let Some(c) = t.cache.as_ref() else { continue };
+                let of = refseq_all || c.source_cache.as_deref() == Some("RefSeq");
+                if let Some(pf) = assign.get(&(c.db_id, of)) {
+                    let mut nc = (**c).clone();
+                    nc.protein_features = (**pf).clone();
+                    t.cache = Some(Arc::new(nc));
+                }
+            }
+        }
+    }
+
     /// AnnotationSource::get_all_features_by_InputBuffer for the cache:
     /// make the transcripts of every cache region this buffer touches
     /// resident, dropping the others (clean_cache).
@@ -922,7 +1111,7 @@ impl Runner {
                     let trs = cache.filter(trs)?;
                     cache.loaded.entry(chr.clone()).or_default().insert(r, trs);
                     if cache.regulatory {
-                        let mut regs = crate::regfeat::load_reg_file(&cache.dir.reg_file(chr, r))?;
+                        let mut regs = cache.dir.load_reg_region(chr, r, !self.cfg.list("cell_type").is_empty())?;
                         for (i, f) in regs.iter_mut().enumerate() {
                             f.occ = vec![(r, i)];
                         }
@@ -945,7 +1134,17 @@ impl Runner {
         }
         for chr in changed {
             let regs = cache.loaded.get(&chr);
-            let trs = merge_features(regs.map(|m| m.values().flatten().cloned().collect()).unwrap_or_default());
+            let all: Vec<Transcript> = regs.map(|m| m.values().flatten().cloned().collect()).unwrap_or_default();
+            let trs = if cache.db_merged {
+                // database --merged: two annotation sources, the core's and
+                // then the otherfeatures (RefSeq) one, merged separately
+                let (rs, ens): (Vec<_>, Vec<_>) = all.into_iter().partition(|t| t.cache.as_ref().unwrap().source_cache.as_deref() == Some("RefSeq"));
+                let mut v = merge_features(ens, false);
+                v.extend(merge_features(rs, true));
+                v
+            } else {
+                merge_features(all, matches!(cache.source_type.as_str(), "refseq" | "merged"))
+            };
             let index = ChromIndex::new(trs);
             let n = index.transcripts.len();
             let regs = crate::regfeat::RegIndex::new(crate::regfeat::merge(
@@ -1648,6 +1847,7 @@ impl Runner {
     fn process_buffer(&mut self, vfs: Vec<Vf>, out: &mut Box<dyn Write>) -> Result<(), String> {
         let (mut vfs, rejoin) = if self.oc.minimal { self.split_variants(vfs) } else { (vfs, false) };
         self.load_cache_regions(&vfs)?;
+        self.db_lazy_domains(&vfs);
         if self.cfg.on("check_svs") && !self.cfg.on("offline") {
             self.annotate_svs(&mut vfs)?;
         }

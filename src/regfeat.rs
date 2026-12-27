@@ -25,6 +25,174 @@ pub struct RegFeature {
     pub ord: usize,
     /// (cache region, index in its file) of every file holding the feature
     pub occ: Vec<(i64, usize)>,
+    /// a motif feature's binding matrix (from the regulation database)
+    pub matrix: Option<std::sync::Arc<BindingMatrix>>,
+    /// a feature_type object without so_name (regulation database): the
+    /// BIOTYPE key is set, to undef
+    pub biotype_undef: bool,
+}
+
+/// Bio::EnsEMBL::Funcgen::BindingMatrix, with what VEP derives from its
+/// frequencies (Converter: probabilities with pseudocount 0.1, weights
+/// against an even background, information content).
+#[derive(Debug)]
+pub struct BindingMatrix {
+    pub stable_id: String,
+    /// display names of the associated transcription factor complexes
+    pub tfs: Vec<String>,
+    /// weights by position (from 1), A C G T
+    weights: Vec<[f64; 4]>,
+    min_score: f64,
+    max_score: f64,
+    /// is_position_informative (default threshold 1.5), by position
+    informative: Vec<bool>,
+}
+
+fn log2(n: f64) -> f64 {
+    n.ln() / 2f64.ln()
+}
+
+fn base_index(b: u8) -> Option<usize> {
+    match b {
+        b'A' => Some(0),
+        b'C' => Some(1),
+        b'G' => Some(2),
+        b'T' => Some(3),
+        _ => None,
+    }
+}
+
+impl BindingMatrix {
+    /// `freqs`: position -> frequencies of A C G T (a missing one counts
+    /// as 0, as Perl's undef does). The length is the number of positions.
+    pub fn new(stable_id: String, freqs: &std::collections::BTreeMap<i64, [f64; 4]>, tfs: Vec<String>) -> BindingMatrix {
+        let len = freqs.len() as i64;
+        let (mut weights, mut informative) = (Vec::new(), Vec::new());
+        let (mut min_score, mut max_score) = (0.0, 0.0);
+        for pos in 1..=len {
+            let f = freqs.get(&pos).copied().unwrap_or([0.0; 4]);
+            let mut sum = 0.0;
+            for x in f {
+                sum += x;
+            }
+            let p: Vec<f64> = f.iter().map(|x| (x + 0.1) / (sum + 4.0 * 0.1)).collect();
+            let w = [log2(p[0] / 0.25), log2(p[1] / 0.25), log2(p[2] / 0.25), log2(p[3] / 0.25)];
+            min_score += w.iter().cloned().fold(f64::INFINITY, f64::min);
+            max_score += w.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+            weights.push(w);
+            let mut h = 0.0;
+            for &x in &p {
+                h -= x * log2(x);
+            }
+            let ic = 2.0 - h;
+            let mut bits = 0.0;
+            for &x in &p {
+                bits += x * ic;
+            }
+            informative.push(bits > 1.5);
+        }
+        BindingMatrix { stable_id, tfs, weights, min_score, max_score, informative }
+    }
+
+    pub fn len(&self) -> i64 {
+        self.weights.len() as i64
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.weights.is_empty()
+    }
+
+    /// relative_sequence_similarity_score; None where Perl throws (a
+    /// sequence of the wrong length or with other bases than ACGT)
+    pub fn relative_score(&self, seq: &[u8]) -> Option<f64> {
+        if seq.len() != self.weights.len() {
+            return None;
+        }
+        let mut score = 0.0;
+        for (i, &b) in seq.iter().enumerate() {
+            score += self.weights[i][base_index(b.to_ascii_uppercase())?];
+        }
+        Some((score - self.min_score) / (self.max_score - self.min_score))
+    }
+
+    pub fn is_position_informative(&self, pos: i64) -> bool {
+        pos >= 1 && self.informative.get(pos as usize - 1).copied().unwrap_or(false)
+    }
+}
+
+/// MotifFeatureVariationAllele's MOTIF_POS, HIGH_INF_POS and
+/// MOTIF_SCORE_CHANGE for one allele.
+#[derive(Debug, Default, Clone)]
+pub struct MotifAllele {
+    pub motif_start: Option<i64>,
+    pub informative: bool,
+    pub delta: Option<f64>,
+}
+
+/// `allele`/`ref_allele`: the variant's allele sequences on its own
+/// strand; `mf_seq`: the motif feature's sequence on the feature strand.
+pub fn motif_allele(vs: i64, ve: i64, vf_strand: i64, allele: &str, ref_allele: &str, f: &RegFeature, m: &BindingMatrix, mf_seq: &[u8]) -> MotifAllele {
+    let mf_len = f.end - f.start + 1;
+    let motif_start = {
+        let mut x = vs - f.start + 1;
+        if f.strand < 0 {
+            x = m.len() - x + 1;
+        }
+        Some(x).filter(|&x| x <= mf_len && x >= 1)
+    };
+    let motif_end = {
+        let mut x = ve - f.start + 1;
+        if f.strand < 0 {
+            x = m.len() - x + 1;
+        }
+        Some(x).filter(|&x| x >= 1)
+    };
+    let informative = vs == ve && allele != "-" && motif_start.is_some_and(|s| s >= 1 && s <= mf_len && m.is_position_informative(s));
+    // feature_seq: the allele on the feature's strand
+    let feature_seq = |s: &str| if vf_strand != f.strand && s != "-" { crate::seq::revcomp(s) } else { s.to_string() };
+    let (mut a, r) = (feature_seq(allele), feature_seq(ref_allele));
+    let delta = (|| {
+        if a == "-" || r == "-" || a.len() != r.len() {
+            return None;
+        }
+        let (mut s, mut e) = (motif_start?, motif_end?);
+        let len = mf_seq.len() as i64;
+        if s < 1 {
+            a = a.get((1 - s) as usize..).unwrap_or("").to_string();
+            s = 1;
+        }
+        if e > len {
+            a = a.get(..((len - s + 1).max(0) as usize).min(a.len())).unwrap_or("").to_string();
+            e = len;
+        }
+        let _ = e;
+        if a.len() as i64 > mf_len {
+            return None;
+        }
+        let ref_aff = m.relative_score(mf_seq)?;
+        let mut v = mf_seq.to_vec();
+        let off = (s - 1) as usize;
+        if off > v.len() {
+            return None;
+        }
+        let end = (off + a.len()).min(v.len());
+        v.splice(off..end, a.bytes());
+        if v.len() != mf_seq.len() {
+            return None;
+        }
+        Some(m.relative_score(&v)? - ref_aff)
+    })();
+    MotifAllele { motif_start, informative, delta }
+}
+
+/// The TFBS term of a regulatory consequence (the predicates are shared).
+pub fn motif_csq(c: Csq) -> Csq {
+    match c {
+        Csq::RegulatoryAblation => Csq::TfbsAblation,
+        Csq::RegulatoryAmplification => Csq::TfbsAmplification,
+        Csq::RegulatoryRegion => Csq::TfBindingSite,
+        x => x,
+    }
 }
 
 impl RegFeature {
@@ -137,6 +305,8 @@ pub fn load_reg_file(p: &Path) -> Result<Vec<RegFeature>, String> {
                     cell_types,
                     ord: 0,
                     occ: vec![],
+                    matrix: None,
+                    biotype_undef: false,
                 });
             }
         }

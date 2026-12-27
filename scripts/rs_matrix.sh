@@ -3,7 +3,7 @@
 set -uo pipefail
 PAT=${1:-.}
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="$ROOT/target/release/vep-rs"
+BIN="${VEP_RS_BIN:-$ROOT/target/release/vep-rs}"
 export VEP_RS_NO_UPDATE_CHECK=1
 cd "$ROOT/testdata"; mkdir -p rs/matrix
 . "$ROOT/scripts/matrix_bases.sh"

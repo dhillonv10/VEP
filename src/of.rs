@@ -411,6 +411,8 @@ pub struct Ann {
 #[derive(Clone, Debug)]
 pub struct Vfo {
     pub key: String,
+    /// a MotifFeatureVariation (listed after the RegulatoryFeatureVariations)
+    pub motif: bool,
     pub tr: Option<usize>,
     /// Reference allele first, then alternates.
     pub alleles: Vec<Ann>,
@@ -573,7 +575,7 @@ fn annotate_sv_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
                 if let Some(p) = out.tvs.iter().position(|v| v.key == tr.tv_key()) {
                     out.tvs.remove(p);
                 }
-                out.tvs.push(Vfo { key: tr.tv_key(), tr: Some(ti), alleles: anns, affects_cds });
+                out.tvs.push(Vfo { motif: false, key: tr.tv_key(), tr: Some(ti), alleles: anns, affects_cds });
             }
         }
     }
@@ -583,12 +585,10 @@ fn annotate_sv_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
         coords.extend(bnds.iter().filter(|b| b.chr == vf.chr).map(|b| (b.pos, b.pos)));
         let mut hits = ri.overlapping(&coords);
         let rank = ctx.and_then(|c| c.reg_rank);
-        hits.sort_by_key(|&fi| crate::regfeat::buffer_order(&ri.feats[fi], rank));
+        // get_all_RegulatoryFeatureStructuralVariations, then the motif ones
+        hits.sort_by_key(|&fi| (ri.feats[fi].is_motif(), crate::regfeat::buffer_order(&ri.feats[fi], rank)));
         for fi in hits {
             let f = &ri.feats[fi];
-            if f.is_motif() {
-                continue;
-            }
             let mut items: Vec<(String, usize, SvAllele)> = Vec::new();
             if bnds.is_empty() {
                 items.push((term.clone(), 1, SvAllele { same_chr: false, start: vf.start, end: vf.end }));
@@ -606,11 +606,15 @@ fn annotate_sv_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
             let anns: Vec<Ann> = items
                 .into_iter()
                 .map(|(allele, num, sva)| {
-                    let r = TvaOut { consequences: crate::regfeat::sv_consequences(vf.start, vf.end, &class, &sva, f), ..Default::default() };
+                    let mut cons = crate::regfeat::sv_consequences(vf.start, vf.end, &class, &sva, f);
+                    if f.is_motif() {
+                        cons = cons.into_iter().map(crate::regfeat::motif_csq).collect();
+                    }
+                    let r = TvaOut { consequences: cons, ..Default::default() };
                     Ann { tr: None, allele, allele_number: num, is_reference: false, r, shift: None, pick: false, vf_coords: None, mate: None, reg: Some(fi) }
                 })
                 .collect();
-            out.regs.push(Vfo { key: f.stable_id.clone(), tr: None, alleles: anns, affects_cds: false });
+            out.regs.push(Vfo { motif: f.is_motif(), key: f.stable_id.clone(), tr: None, alleles: anns, affects_cds: false });
         }
     }
     out.tvs.sort_by(|a, b| a.key.cmp(&b.key));
@@ -622,7 +626,7 @@ fn annotate_sv_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
             let r = TvaOut { consequences: vec![Csq::Intergenic], ..Default::default() };
             anns.push(Ann { tr: None, allele: term.clone(), allele_number: 1, is_reference: false, r, shift: None, pick: false, vf_coords: None, mate: None, reg: None });
         }
-        out.intergenic = Some(Vfo { key: String::new(), tr: None, alleles: anns, affects_cds: false });
+        out.intergenic = Some(Vfo { motif: false, key: String::new(), tr: None, alleles: anns, affects_cds: false });
     }
     out
 }
@@ -807,25 +811,35 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
                 }
                 anns.push(Ann { tr: Some(ti), allele: seq.clone(), allele_number: *num, is_reference: *is_ref, r, shift, pick: false, vf_coords: None, mate: None, reg: None });
             }
-            out.tvs.push(Vfo { key: tr.tv_key(), tr: Some(ti), alleles: anns, affects_cds });
+            out.tvs.push(Vfo { motif: false, key: tr.tv_key(), tr: Some(ti), alleles: anns, affects_cds });
         }
         // AnnotationType::RegFeat::annotate_InputBuffer
         if let Some(ri) = ctx.regs {
             for fi in ri.overlapping(&[(vf.start, vf.end)]) {
                 let f = &ri.feats[fi];
-                if f.is_motif() {
-                    continue;
-                }
+                // the motif feature's sequence, on its strand
+                let mf_seq = f.matrix.as_ref().map(|_| {
+                    let s = ctx.seq.get((f.start - 1).max(0) as usize..(f.end as usize).min(ctx.seq.len())).unwrap_or(&[]);
+                    let s = String::from_utf8_lossy(s).to_uppercase();
+                    if f.strand < 0 { crate::seq::revcomp(&s) } else { s }
+                });
                 let mut anns = Vec::new();
                 for (seq, is_ref, num) in &alleles {
                     if *is_ref && !need_ref {
                         continue;
                     }
-                    let cons = crate::regfeat::small_consequences(vf.start, vf.end, &ref_seq, seq, f);
-                    let r = TvaOut { consequences: cons, ..Default::default() };
+                    let mut cons = crate::regfeat::small_consequences(vf.start, vf.end, &ref_seq, seq, f);
+                    let mut motif = None;
+                    if let (Some(m), Some(ms)) = (&f.matrix, &mf_seq) {
+                        cons = cons.into_iter().map(crate::regfeat::motif_csq).collect();
+                        motif = Some(crate::regfeat::motif_allele(vf.start, vf.end, vf.strand, seq, &ref_seq, f, m, ms.as_bytes()));
+                    }
+                    let r = TvaOut { consequences: cons, motif, ..Default::default() };
                     anns.push(Ann { tr: None, allele: seq.clone(), allele_number: *num, is_reference: *is_ref, r, shift: None, pick: false, vf_coords: None, mate: None, reg: Some(fi) });
                 }
-                out.regs.push(Vfo { key: f.stable_id.clone(), tr: None, alleles: anns, affects_cds: false });
+                // MotifFeatureVariations are keyed by dbID (sorted as text)
+                let key = if f.is_motif() { f.db_id.to_string() } else { f.stable_id.clone() };
+                out.regs.push(Vfo { motif: f.is_motif(), key, tr: None, alleles: anns, affects_cds: false });
             }
             sort_regs(&mut out.regs, ri);
         }
@@ -853,15 +867,15 @@ pub fn annotate_vf(vf: &Vf, ctx: Option<&ChromCtx>, oc: &OutCfg) -> VfAnn {
             };
             anns.push(Ann { tr: None, allele: seq.clone(), allele_number: *num, is_reference: *is_ref, r, shift, pick: false, vf_coords: None, mate: None, reg: None });
         }
-        out.intergenic = Some(Vfo { key: String::new(), tr: None, alleles: anns, affects_cds: false });
+        out.intergenic = Some(Vfo { motif: false, key: String::new(), tr: None, alleles: anns, affects_cds: false });
     }
     out
 }
 
 /// 0 for RegulatoryFeatureVariations, 1 for MotifFeatureVariations (the
 /// latter are not produced: VEP 115 caches carry no motif features)
-fn reg_kind(_v: &Vfo) -> u8 {
-    0
+fn reg_kind(v: &Vfo) -> u8 {
+    u8::from(v.motif)
 }
 
 /// get_all_RegulatoryFeatureVariations, then get_all_MotifFeatureVariations:
@@ -1030,22 +1044,26 @@ fn pick_worst(cands: &[usize], all: &[&Ann], order: &[String], ctx: Option<&Chro
 
 /// pick_VariationFeatureOverlapAllele_per_gene
 fn pick_per_gene(cands: &[usize], all: &[&Ann], order: &[String], ctx: Option<&ChromCtx>) -> Vec<usize> {
+    thread_local! {
+        /// the bucket array of the sub's `my %by_gene`, which Perl clears
+        /// and reuses call after call without shrinking it
+        static BY_GENE_BUCKETS: std::cell::Cell<usize> = const { std::cell::Cell::new(8) };
+    }
     let mut ret = Vec::new();
-    let mut by_gene: Vec<(String, Vec<usize>)> = Vec::new();
+    // %by_gene, walked in keys order
+    let mut by_gene: crate::perlhash::PHash<Vec<usize>> = crate::perlhash::PHash::with_buckets(BY_GENE_BUCKETS.with(|c| c.get()));
     for &i in cands {
         match ctx.and_then(|c| c.transcript(all[i])) {
             Some(tr) => {
                 let g = tr.gene_id.clone().unwrap_or_default();
-                match by_gene.iter_mut().find(|(k, _)| *k == g) {
-                    Some((_, v)) => v.push(i),
-                    None => by_gene.push((g, vec![i])),
-                }
+                by_gene.entry_or(&g, Vec::new).push(i);
             }
             _ => ret.push(i),
         }
     }
-    for (_, v) in by_gene {
-        if let Some(p) = pick_worst(&v, all, order, ctx) {
+    BY_GENE_BUCKETS.with(|c| c.set(c.get().max(by_gene.bucket_count())));
+    for v in by_gene.values() {
+        if let Some(p) = pick_worst(v, all, order, ctx) {
             ret.push(p);
         }
     }
@@ -1360,6 +1378,26 @@ pub fn vfoa_hash(
         }
     }
     if let Some(f) = a.reg.and_then(|fi| ctx.and_then(|c| c.regs).map(|r| &r.feats[fi])) {
+        if let Some(m) = &f.matrix {
+            // MotifFeatureVariationAllele_to_output_hash
+            h.insert("Feature_type".into(), V::s("MotifFeature"));
+            h.insert("Feature".into(), V::S(f.stable_id.clone()));
+            h.insert("MOTIF_NAME".into(), V::S(m.stable_id.clone()));
+            h.insert("TRANSCRIPTION_FACTORS".into(), V::L(m.tfs.clone()));
+            h.insert("STRAND".into(), V::S(f.strand.to_string()));
+            if !oc.cell_type.is_empty() {
+                h.insert("CELL_TYPE".into(), V::L(f.cell_types_for(&oc.cell_type)));
+            }
+            let ma = a.r.motif.clone().unwrap_or_default();
+            if let Some(p) = ma.motif_start {
+                h.insert("MOTIF_POS".into(), V::S(p.to_string()));
+            }
+            h.insert("HIGH_INF_POS".into(), V::s(if ma.informative { "Y" } else { "N" }));
+            if let Some(d) = ma.delta.filter(|_| !a.allele.is_empty() && a.allele.bytes().all(|b| matches!(b, b'A' | b'C' | b'G' | b'T'))) {
+                h.insert("MOTIF_SCORE_CHANGE".into(), V::S(crate::perl::sprintf_f(d, 3)));
+            }
+            return h;
+        }
         // RegulatoryFeatureVariationAllele_to_output_hash
         h.insert("Feature_type".into(), V::s("RegulatoryFeature"));
         h.insert("Feature".into(), V::S(f.stable_id.clone()));
@@ -1368,6 +1406,8 @@ pub fn vfoa_hash(
         }
         if let Some(ft) = &f.feature_type {
             h.insert("BIOTYPE".into(), V::S(ft.clone()));
+        } else if f.biotype_undef {
+            h.insert("BIOTYPE".into(), V::Undef);
         }
         return h;
     }
@@ -1938,7 +1978,7 @@ fn sv_vfoa_hash(mut h: Hash, a: &Ann, pick: bool, vf: &Vf, oc: &OutCfg, ctx: Opt
         h.insert("PICK".into(), V::s("1"));
     }
     if let Some(f) = a.reg.and_then(|fi| ctx.and_then(|c| c.regs).map(|r| &r.feats[fi])) {
-        h.insert("Feature_type".into(), V::s("RegulatoryFeature"));
+        h.insert("Feature_type".into(), V::S(f.kind.clone()));
         h.insert("Feature".into(), V::S(f.stable_id.clone()));
         if !vf.class_so_term().contains("breakpoint") {
             let os = vf.start.max(f.start);
