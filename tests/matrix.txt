@@ -575,3 +575,18 @@ pl_refseqhgvs_hgvs | yeast/refseqfix.vcf | --no_stats --plugin RefSeqHGVS --hgvs
 pl_refseqhgvs_json | yeast/refseqfix.vcf | --no_stats --plugin RefSeqHGVS --json --shift_hgvs 0 | yreg
 pl_refseqhgvs_noal | yeast/refseqfix.vcf | --no_stats --plugin RefSeqHGVS | ydb
 pl_refseqhgvs_off  | yeast/refseqfix.vcf | --no_stats --plugin RefSeqHGVS | yeast
+pl_nearestgene_db      | yeast/db1k.vcf | --no_stats --plugin NearestGene --distance 0 | ydb
+pl_nearestgene_both    | yeast/db1k.vcf | --no_stats --plugin NearestGene,both_directions=1 --vcf --distance 0 | ydb
+pl_nearestgene_both_t  | yeast/db1k.vcf | --no_stats --plugin NearestGene,both_directions=1 --distance 0 | ydbl
+pl_nearestgene_opts    | yeast/db1k.vcf | --no_stats --plugin NearestGene,limit=3,max_range=20000,not_overlapping=1 --distance 0 | ydbl
+pl_nearestgene_prime   | yeast/db1k.vcf | --no_stats --plugin NearestGene,five_prime=1,upstream=1,same_strand=1,range=500 --distance 0 | ydb
+pl_nearestgene_three   | yeast/db1k.vcf | --no_stats --plugin NearestGene,three_prime=1,downstream=1,opposite_strand=1,limit=2 --distance 0 | ydb
+pl_nearestgene_reg     | yeast/regfix.vcf | --no_stats --plugin NearestGene --regulatory | ydb
+pl_nearestgene_online  | yeast/db1k.vcf | --no_stats --plugin NearestGene --distance 0 | yeast_online
+pl_nearestgene_refseq  | yeast/refseqfix.vcf | --no_stats --plugin NearestGene --refseq --distance 0 | ydb
+pl_nearestgene_updown  | yeast/db1k.vcf | --no_stats --plugin NearestGene,both_directions=1,downstream=1 --distance 0 | ydb
+pl_samecodon_db        | yeast/db1k.vcf | --no_stats --plugin SameCodon | ydb
+pl_samecodon_local     | yeast/db1k.vcf | --no_stats --plugin SameCodon --check_existing --json | ydbl
+pl_samecodon_online    | yeast/db1k.vcf | --no_stats --plugin SameCodon | yeast_online
+pl_samecodon_fixture   | yeast/fixture.vcf | --no_stats --plugin SameCodon --failed 1 | ydb
+pl_samecodon_ids       | yeast/ids.txt | --no_stats --format id --plugin SameCodon | ydb

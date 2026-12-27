@@ -146,7 +146,60 @@ fn registry_conns(reg: &crate::registry::Registry, species: &str, version: &str)
     Ok((core, var, fg, of, host, None))
 }
 
+static SHARED: std::sync::OnceLock<Arc<DbMode>> = std::sync::OnceLock::new();
+
 impl DbMode {
+    /// The run's connections (VEP's one registry), made on first use and
+    /// shared by the annotation sources, the input parsers and plugins.
+    pub fn shared(cfg: &Config) -> Result<Arc<DbMode>, String> {
+        if let Some(d) = SHARED.get() {
+            return Ok(d.clone());
+        }
+        let d = Arc::new(DbMode::connect(cfg)?);
+        Ok(SHARED.get_or_init(|| d).clone())
+    }
+
+    /// The shared connections, if made.
+    pub fn shared_if_open() -> Option<Arc<DbMode>> {
+        SHARED.get().cloned()
+    }
+
+    /// GeneAdaptor::fetch_all_by_Slice of the core_type database: current
+    /// genes overlapping a span, as (stable_id, start, end, strand).
+    pub fn genes_overlapping(&self, chr: &str, start: i64, end: i64) -> Result<Vec<(String, i64, i64, i64)>, String> {
+        let core = match (&self.ofeat, self.opts.otherfeatures) {
+            (Some(o), true) => o.clone(),
+            _ => self.core.clone(),
+        };
+        core.genes_overlapping(chr, start, end)
+    }
+
+    /// The length of a circular chromosome of the core database.
+    pub fn circular_length(&self, chr: &str) -> Option<i64> {
+        self.core.circular_length(chr)
+    }
+
+    /// VariationFeatureAdaptor::fetch_all_by_Slice: the germline variants
+    /// overlapping a span, failed ones left out unless the adaptor
+    /// includes them, as (name, start, end).
+    pub fn variants_overlapping(&self, chr: &str, start: i64, end: i64) -> Result<Vec<(String, i64, i64)>, String> {
+        let (Some(v), Some(sr)) = (self.var.clone(), self.var_region_id(chr)) else { return Ok(vec![]) };
+        let failed = if self.include_failed.load(std::sync::atomic::Ordering::Relaxed) {
+            ""
+        } else {
+            " AND NOT EXISTS (SELECT 1 FROM failed_variation fv WHERE fv.variation_id = vf.variation_id)"
+        };
+        let rows = v.query(
+            &format!(
+                "SELECT vf.variation_name, vf.seq_region_start, vf.seq_region_end FROM variation_feature vf \
+                 WHERE vf.seq_region_id = ? AND vf.seq_region_start <= ? AND vf.seq_region_end >= ? AND vf.somatic = 0{failed}{}",
+                v.order_by("vf.seq_region_start, vf.variation_feature_id")
+            ),
+            &[Val::Int(sr), Val::Int(end), Val::Int(start)],
+        )?;
+        Ok(rows.iter().map(|r| (r[0].text().unwrap_or_default(), i(&r[1]), i(&r[2]))).collect())
+    }
+
     pub fn connect(cfg: &Config) -> Result<DbMode, String> {
         let registry = match cfg.s("registry") {
             Some(f) => Some(crate::registry::Registry::load(f)?),

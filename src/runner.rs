@@ -632,7 +632,7 @@ impl Runner {
         let mut cache: Option<CacheState> = None;
         let mut dbmode: Option<Arc<crate::dbmode::DbMode>> = None;
         if cfg.on("database") {
-            let db = Arc::new(crate::dbmode::DbMode::connect(&cfg)?);
+            let db = crate::dbmode::DbMode::shared(&cfg)?;
             // BaseRunner::setup_db_connection
             if let Some(a) = db.core.assembly() {
                 if let Some(ca) = cfg.s("assembly").filter(|ca| *ca != a) {
@@ -1788,7 +1788,7 @@ impl Runner {
         if let Some(d) = self.cache.as_ref().and_then(|c| c.dir.db.clone()).or_else(|| self.online_db.clone()) {
             return Ok(d);
         }
-        let d = Arc::new(crate::dbmode::DbMode::connect(&self.cfg)?);
+        let d = crate::dbmode::DbMode::shared(&self.cfg)?;
         self.online_db = Some(d.clone());
         Ok(d)
     }

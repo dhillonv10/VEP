@@ -119,19 +119,216 @@ impl Plugin for FlagLrg {
 
 // ----------------------------------------------------------- NearestGene
 
+/// NearestGene: the nearest genes of the core_type database, by
+/// GeneAdaptor::fetch_all_by_outward_search (fetch_all_nearest_by_Feature
+/// over growing ranges).
 struct NearestGene {
     offline: bool,
+    cfg: Config,
+    both: bool,
+    /// %CONFIG, as rearrange reads it (keys lower case)
+    opts: HashMap<String, String>,
+    sep: &'static str,
+    cache: std::sync::Mutex<HashMap<String, Option<String>>>,
 }
 
 fn nearest_gene(cfg: &Config, params: Vec<String>) -> Result<Box<dyn Plugin>, String> {
+    let mut opts: HashMap<String, String> = [("limit", "1"), ("range", "1000"), ("max_range", "50000")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let mut both = false;
     for p in &params {
         let mut it = p.split('=');
         let (k, v) = (it.next(), it.next());
-        if k.is_none() || v.is_none() {
+        let (Some(k), Some(v)) = (k, v) else {
             return Err(format!("ERROR: Failed to parse parameter {p}\n"));
+        };
+        if k == "both_directions" {
+            both = true;
+        } else {
+            opts.insert(k.to_ascii_lowercase(), v.to_string());
         }
     }
-    Ok(Box::new(NearestGene { offline: cfg.on("offline") }))
+    let sep = if cfg.s("output_format") == Some("vcf") || cfg.on("vcf") { ":" } else { "|" };
+    Ok(Box::new(NearestGene { offline: cfg.on("offline"), cfg: cfg.clone(), both, opts, sep, cache: Default::default() }))
+}
+
+/// One candidate of select_nearest.
+struct Near {
+    id: String,
+    dist: Option<i64>,
+    adj: Option<i64>,
+    len: i64,
+}
+
+/// fetch_all_nearest_by_Feature on candidates fetched for a wider range:
+/// those overlapping the search region of `range`, then select_nearest.
+#[allow(clippy::too_many_arguments)]
+fn nearest_by_feature(genes: &[(String, i64, i64, i64)], vs: i64, ve: i64, vstrand: i64, range: i64, o: &NearOpts, circular: Option<i64>) -> Vec<(String, Option<i64>)> {
+    let len = ve - vs + 1;
+    let (five, three) = if o.upstream {
+        (range, -len)
+    } else if o.downstream {
+        (-len, range)
+    } else {
+        (range, range)
+    };
+    let (sshift, eshift) = if vstrand == 1 { (five, three) } else { (three, five) };
+    let (mut rs, mut re) = if five == 0 && three == 0 { (vs, ve) } else { (vs - sshift, ve + eshift) };
+    // Slice::expand of a circular sequence wraps round its origin
+    if let Some(len) = circular {
+        let wrap = |x: i64| if x <= 0 { x + len } else if x > len { x - len } else { x };
+        if rs <= 0 || rs > len || re <= 0 || re > len {
+            rs = wrap(rs);
+            re = wrap(re);
+        }
+    }
+    let mut cand: Vec<&(String, i64, i64, i64)> = if rs > re && circular.is_some() {
+        genes.iter().filter(|g| g.2 >= rs || g.1 <= re).collect()
+    } else {
+        genes.iter().filter(|g| g.1 <= re && g.2 >= rs).collect()
+    };
+    if o.same_strand {
+        cand.retain(|g| g.3 == vstrand);
+    }
+    if o.opposite_strand {
+        cand.retain(|g| g.3 != vstrand);
+    }
+    if (o.upstream && vstrand == 1) || (o.downstream && vstrand == -1) {
+        if o.five_prime {
+            cand.retain(|g| if g.3 == 1 { g.1 < vs } else { g.2 < vs });
+        } else if o.three_prime {
+            cand.retain(|g| if g.3 == 1 { g.2 < vs } else { g.1 < vs });
+        }
+    }
+    if (o.downstream && vstrand == 1) || (o.upstream && vstrand == -1) {
+        if o.five_prime {
+            cand.retain(|g| if g.3 == 1 { g.1 > ve } else { g.2 > ve });
+        } else if o.three_prime {
+            cand.retain(|g| if g.3 == 1 { g.2 > ve } else { g.1 > ve });
+        }
+    }
+    // select_nearest
+    let mid = |s: i64, e: i64| if s > e { e + (s - e) / 2 } else { s + (e - s) / 2 };
+    let ref_start = if vs < ve { vs } else { vs - len };
+    let ref_end = ve;
+    let ref_mid = mid(vs, ve);
+    let mut m: Vec<Near> = Vec::new();
+    for g in cand {
+        let glen = g.2 - g.1 + 1;
+        let ns = if g.1 < g.2 { g.1 } else { g.1 - glen };
+        let ne = g.2;
+        let nm = mid(g.1, g.2);
+        if o.not_overlapping && ((ns >= ref_start && ne <= ref_end) || (ne <= ref_end && ne >= ref_start)) {
+            continue;
+        }
+        let (d, adj) = if o.five_prime || o.three_prime {
+            let fc = if o.five_prime == (g.3 == 1) { ns } else { ne };
+            let r = if ref_start > fc {
+                (Some(fc - ref_start), (ne < ref_start).then_some(fc - ref_mid))
+            } else if ref_end < fc && ns > ref_end {
+                (Some(ref_end - fc), Some(fc - ref_mid))
+            } else if ref_start < fc && ref_end > fc {
+                (Some(0), Some(fc - ref_mid))
+            } else {
+                (None, None)
+            };
+            if r.0.unwrap_or(0) == 0 && r.1.unwrap_or(0) == 0 {
+                continue;
+            }
+            r
+        } else if ref_start > ne {
+            (Some(ne - ref_start), None)
+        } else if ref_end < ns {
+            (Some(ns - ref_end), None)
+        } else {
+            (Some(0), Some(nm - ref_mid))
+        };
+        if o.not_overlapping && d.unwrap_or(0) == 0 {
+            continue;
+        }
+        m.push(Near { id: g.0.clone(), dist: d, adj, len: glen });
+    }
+    let a = |x: Option<i64>| x.unwrap_or(0).abs();
+    m.sort_by(|x, y| {
+        a(x.dist)
+            .cmp(&a(y.dist))
+            .then(a(x.adj).cmp(&a(y.adj)))
+            .then(x.len.cmp(&y.len))
+            .then(crate::perl::num(&x.id).partial_cmp(&crate::perl::num(&y.id)).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    // _discard_excess_features_from_matrix
+    let limit = o.limit.max(0) as usize;
+    if m.len() > 1 && limit <= m.len() {
+        let spares = m.split_off(limit);
+        if let Some(t) = m.last().map(|x| x.dist.unwrap_or(0)) {
+            for sp in spares {
+                if sp.dist.unwrap_or(0) != t {
+                    break;
+                }
+                m.push(sp);
+            }
+        }
+    }
+    m.into_iter().map(|x| (x.id, x.dist)).collect()
+}
+
+#[derive(Clone, Default)]
+struct NearOpts {
+    limit: i64,
+    range: i64,
+    max_range: i64,
+    upstream: bool,
+    downstream: bool,
+    same_strand: bool,
+    opposite_strand: bool,
+    not_overlapping: bool,
+    five_prime: bool,
+    three_prime: bool,
+}
+
+impl NearestGene {
+    fn near_opts(&self) -> NearOpts {
+        let t = |k: &str| crate::perl::truthy(self.opts.get(k).map(String::as_str));
+        let n = |k: &str| self.opts.get(k).map(|v| crate::perl::num(v) as i64).unwrap_or(0);
+        NearOpts {
+            limit: n("limit"),
+            range: n("range"),
+            max_range: n("max_range"),
+            upstream: t("upstream"),
+            downstream: t("downstream"),
+            same_strand: t("same_strand"),
+            opposite_strand: t("opposite_strand"),
+            not_overlapping: t("not_overlapping"),
+            five_prime: t("five_prime"),
+            three_prime: t("three_prime"),
+        }
+    }
+
+    /// fetch_all_by_outward_search
+    fn outward(&self, db: &crate::dbmode::DbMode, chr: &str, vs: i64, ve: i64, o: &NearOpts) -> Result<Vec<(String, Option<i64>)>, String> {
+        let limit = if o.limit == 0 { 1 } else { o.limit };
+        let start = if o.range == 0 { 1000 } else { o.range };
+        let max = if o.max_range == 0 { 10000 } else { o.max_range };
+        if start >= max {
+            return Ok(vec![]);
+        }
+        // every range the search can reach, fetched once
+        let top = start * ((max + start - 1) / start).max(1);
+        let circular = db.circular_length(chr);
+        let genes = match circular {
+            Some(len) => db.genes_overlapping(chr, 1, len)?,
+            None => db.genes_overlapping(chr, vs - top - 1, ve + top + 1)?,
+        };
+        let o = NearOpts { limit, ..o.clone() };
+        let mut cur = start;
+        let mut factor = 1;
+        let mut res = Vec::new();
+        while (res.len() as i64) < limit && cur < max {
+            cur = start * factor;
+            res = nearest_by_feature(&genes, vs, ve, 1, cur, &o, circular);
+            factor += 1;
+        }
+        Ok(res)
+    }
 }
 
 impl Plugin for NearestGene {
@@ -147,22 +344,67 @@ impl Plugin for NearestGene {
     fn variant_feature_types(&self) -> Vec<&'static str> {
         vec!["BaseVariationFeature"]
     }
-    fn run(&self, _: &Pctx, _: &Hash) -> Out {
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
         if self.offline {
             return Out::Die("ERROR: the plugin NearestGene does not work in --offline mode\n".into());
         }
-        Out::Die("ERROR: Could not get gene adaptor\n".into())
+        let vf = p.vf;
+        let key = format!("{}:{}-{}", vf.chr, vf.start, vf.end);
+        let cached = self.cache.lock().unwrap().get(&key).cloned();
+        let val = match cached {
+            Some(v) => v,
+            None => {
+                let Ok(db) = crate::dbmode::DbMode::shared(&self.cfg) else {
+                    return Out::Die("ERROR: Could not get gene adaptor\n".into());
+                };
+                let o = self.near_opts();
+                let mut result: Vec<String> = Vec::new();
+                if self.both {
+                    if o.downstream {
+                        return Out::Error("Do not specify both -upstream and -downstream. This is the same as no arguments".into());
+                    }
+                    for (up, down) in [(true, false), (false, true)] {
+                        let oo = NearOpts { limit: 1, upstream: up || o.upstream, downstream: down, ..o.clone() };
+                        if oo.upstream && oo.downstream {
+                            return Out::Error("Do not specify both -upstream and -downstream. This is the same as no arguments".into());
+                        }
+                        match self.outward(&db, &vf.chr, vf.start, vf.end, &oo) {
+                            Ok(r) => result.extend(r.into_iter().map(|(g, d)| format!("{g}{}{}", self.sep, d.map(|x| x.to_string()).unwrap_or_default()))),
+                            Err(e) => return Out::Die(format!("{e}\n")),
+                        }
+                    }
+                } else {
+                    if o.upstream && o.downstream {
+                        return Out::Error("Do not specify both -upstream and -downstream. This is the same as no arguments".into());
+                    }
+                    match self.outward(&db, &vf.chr, vf.start, vf.end, &o) {
+                        Ok(r) => result.extend(r.into_iter().map(|(g, _)| g)),
+                        Err(e) => return Out::Die(format!("{e}\n")),
+                    }
+                }
+                let v = (!result.is_empty()).then(|| result.join(","));
+                self.cache.lock().unwrap().insert(key, v.clone());
+                v
+            }
+        };
+        match val {
+            Some(v) if crate::perl::truthy(Some(&v)) => Out::one("NearestGene", v),
+            _ => Out::none(),
+        }
     }
 }
 
 // ------------------------------------------------------------- SameCodon
 
+/// SameCodon 3.0: the known variants of the variation database in the
+/// codons of the variant (variants at neither of its ends).
 struct SameCodon {
     offline: bool,
+    cfg: Config,
 }
 
 fn same_codon(cfg: &Config, _: Vec<String>) -> Result<Box<dyn Plugin>, String> {
-    Ok(Box::new(SameCodon { offline: cfg.on("offline") }))
+    Ok(Box::new(SameCodon { offline: cfg.on("offline"), cfg: cfg.clone() }))
 }
 
 impl Plugin for SameCodon {
@@ -172,11 +414,42 @@ impl Plugin for SameCodon {
     fn header(&self) -> Vec<(String, String)> {
         vec![("SameCodon".into(), "Existing variant IDs that fall in the same codon".into())]
     }
-    fn run(&self, _: &Pctx, _: &Hash) -> Out {
+    fn run(&self, p: &Pctx, _: &Hash) -> Out {
         if self.offline {
             return Out::Die("A connection to the database is required to use the plugin SameCodon\n".into());
         }
-        Out::Die("A connection to the database is required to use the plugin SameCodon\n".into())
+        let Some(t) = p.transcript() else { return Out::none() };
+        let (Some(ps), Some(pe)) = (p.a.r.translation_start, p.a.r.translation_end) else { return Out::none() };
+        let coords = t.pep2genomic(ps, pe);
+        if coords.is_empty() || coords.iter().any(|c| c.2) {
+            return Out::none();
+        }
+        let Ok(db) = crate::dbmode::DbMode::shared(&self.cfg) else {
+            return Out::Die("A connection to the database is required to use the plugin SameCodon\n".into());
+        };
+        let vf = p.vf;
+        let mut out = Vec::new();
+        let len = db.core.region(&vf.chr).map(|r| r.length).unwrap_or(i64::MAX);
+        for (s, e, _) in coords {
+            // sub_Slice gives undef outside the chromosome
+            if s < 1 || s > len || e < s || e > len {
+                return Out::Error("Bio::EnsEMBL::Slice arg expected".into());
+            }
+            let vfs = match db.variants_overlapping(&vf.chr, s, e) {
+                Ok(v) => v,
+                Err(e) => return Out::Die(format!("{e}\n")),
+            };
+            for (name, a, b) in vfs {
+                // genomic2cds always gives at least a gap
+                if name != vf.variation_name.as_deref().unwrap_or("") && a != vf.start && b != vf.end {
+                    out.push(name);
+                }
+            }
+        }
+        if out.is_empty() {
+            return Out::none();
+        }
+        Out::one("SameCodon", out.join(","))
     }
 }
 
@@ -228,7 +501,7 @@ fn refseq_hgvs(cfg: &Config, _params: Vec<String>) -> Result<Box<dyn Plugin>, St
         Some(_) => return Err("Failed to create transcript adaptor in human otherfeatures database\n".into()),
         None => return Err(registry_exception("Human", "RefSeqHGVS")),
     }
-    let db = std::sync::Arc::new(crate::dbmode::DbMode::connect(cfg)?);
+    let db = crate::dbmode::DbMode::shared(cfg)?;
     if db.ofeat.is_none() {
         return Err("Failed to create transcript adaptor in human otherfeatures database\n".into());
     }

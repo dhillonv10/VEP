@@ -247,6 +247,32 @@ impl Core {
 
     /// Transcripts of the genes overlapping one VEP cache region of a
     /// chromosome, as VEP's database mode builds them.
+    /// The length of a circular sequence region (attrib circular_seq).
+    pub fn circular_length(&self, name: &str) -> Option<i64> {
+        let sr = self.region(name)?.clone();
+        let rows = self
+            .db
+            .query(
+                "SELECT sa.value FROM seq_region_attrib sa JOIN attrib_type a ON a.attrib_type_id = sa.attrib_type_id WHERE sa.seq_region_id = ? AND a.code = 'circular_seq'",
+                &[Val::Int(sr.id)],
+            )
+            .ok()?;
+        rows.first().and_then(|r| s(&r[0])).filter(|v| v == "1").map(|_| sr.length)
+    }
+
+    /// Current genes overlapping a span: (stable_id, start, end, strand).
+    pub fn genes_overlapping(&self, name: &str, start: i64, end: i64) -> Result<Vec<(String, i64, i64, i64)>, String> {
+        let Some(sr) = self.region(name).cloned() else { return Ok(vec![]) };
+        let rows = self.db.query(
+            &format!(
+                "SELECT stable_id, seq_region_start, seq_region_end, seq_region_strand FROM gene WHERE seq_region_id = ? AND seq_region_start <= ? AND seq_region_end >= ? AND is_current = 1{}",
+                self.db.order_by("seq_region_start, gene_id")
+            ),
+            &[Val::Int(sr.id), Val::Int(end), Val::Int(start)],
+        )?;
+        Ok(rows.iter().map(|r| (s(&r[0]).unwrap_or_default(), i(&r[1]), i(&r[2]), i(&r[3]))).collect())
+    }
+
     pub fn region_transcripts(&self, name: &str, region: i64, region_size: i64, o: &LoadOpts, pheno_genes: &dyn Fn(&str) -> bool) -> Result<Vec<Transcript>, String> {
         let Some(sr) = self.region(name).cloned() else { return Ok(vec![]) };
         let rs = (region * region_size + 1).max(1);
