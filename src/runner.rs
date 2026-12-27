@@ -46,6 +46,9 @@ pub struct Warner {
     seen: HashSet<String>,
     quiet: bool,
     pub skipped: Vec<(usize, String, String)>,
+    /// Runner::internalise_warnings (variant_recoder): warnings are kept
+    /// here instead of being written
+    pub capture: Option<Vec<String>>,
 }
 
 impl Warner {
@@ -55,7 +58,7 @@ impl Warner {
             Some(f) => Some(f.to_string()),
             None => Some(format!("{}_warnings.txt", cfg.s("output_file").unwrap_or("vep"))),
         };
-        Warner { path, fh: None, seen: HashSet::new(), quiet: cfg.on("quiet"), skipped: vec![] }
+        Warner { path, fh: None, seen: HashSet::new(), quiet: cfg.on("quiet"), skipped: vec![], capture: None }
     }
 
     pub fn warn(&mut self, text: &str) {
@@ -74,6 +77,10 @@ impl Warner {
             }
         };
         if !self.seen.insert(key) {
+            return;
+        }
+        if let Some(c) = self.capture.as_mut() {
+            c.push(t);
             return;
         }
         match &self.path {
@@ -358,6 +365,26 @@ pub struct Runner {
     online_db: Option<Arc<crate::dbmode::DbMode>>,
     freq_filter: Option<crate::colocated::FreqFilter>,
     customs: Vec<crate::custom::CustomSource>,
+    /// output written here instead of the output file (variant_recoder)
+    sink: Option<Arc<std::sync::Mutex<Vec<u8>>>>,
+}
+
+/// Lines a Runner writes to a sink after each buffer when warnings were
+/// captured: this prefix, then the warnings as a JSON array.
+pub const VR_WARNINGS: &str = "\u{1}WARNINGS";
+/// The same, for warnings after the last buffer.
+pub const VR_WARNINGS_END: &str = "\u{1}ENDWARNINGS";
+
+struct SinkWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl Write for SinkWriter {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// OutputFactory::get_custom_headers
@@ -934,6 +961,7 @@ impl Runner {
             online_db: None,
             freq_filter,
             customs,
+            sink: None,
         })
     }
 
@@ -1418,6 +1446,28 @@ impl Runner {
         true
     }
 
+    /// Write the output to `sink` instead of a file, keeping warnings for
+    /// the sink too (Runner::internalise_warnings).
+    pub fn with_sink(mut self, sink: Arc<std::sync::Mutex<Vec<u8>>>) -> Self {
+        self.sink = Some(sink);
+        self.warner.capture = Some(Vec::new());
+        self
+    }
+
+    /// The captured warnings so far, as a sink line.
+    fn flush_captured(&mut self, out: &mut Box<dyn Write>) -> Result<(), String> {
+        self.flush_captured_as(out, VR_WARNINGS)
+    }
+
+    fn flush_captured_as(&mut self, out: &mut Box<dyn Write>, prefix: &str) -> Result<(), String> {
+        let Some(c) = self.warner.capture.as_mut() else { return Ok(()) };
+        if c.is_empty() {
+            return Ok(());
+        }
+        let j = J::A(c.drain(..).map(J::S).collect());
+        out.write_all(format!("{prefix}{}\n", j.to_string()).as_bytes()).map_err(|e| e.to_string())
+    }
+
     pub fn run(mut self) -> Result<(), String> {
         let start_time = get_time();
         let t0 = std::time::Instant::now();
@@ -1494,12 +1544,14 @@ impl Runner {
         // output
         let out_name = self.cfg.str_or("output_file", "variant_effect_output.txt").to_string();
         let to_stdout = out_name.eq_ignore_ascii_case("stdout");
-        if !to_stdout && Path::new(&out_name).exists() && !self.cfg.on("force_overwrite") {
+        if self.sink.is_none() && !to_stdout && Path::new(&out_name).exists() && !self.cfg.on("force_overwrite") {
             return Err(format!(
                 "ERROR: Output file {out_name} already exists. Specify a different output file with --output_file or overwrite existing file with --force_overwrite"
             ));
         }
-        let raw_out: Box<dyn Write> = if to_stdout {
+        let raw_out: Box<dyn Write> = if let Some(sk) = &self.sink {
+            Box::new(SinkWriter(sk.clone()))
+        } else if to_stdout {
             Box::new(std::io::stdout())
         } else {
             Box::new(File::create(&out_name).map_err(|e| format!("ERROR: Could not write to output file {out_name}: {e}"))?)
@@ -1518,6 +1570,7 @@ impl Runner {
         let full_command = self.cfg.full_command.clone();
 
         let buffer_size = self.cfg.int("buffer_size").unwrap_or(5000).max(1) as usize;
+        let vr_synonyms = self.oc.is_vr && self.oc.var_synonyms;
         let check_order = !self.cfg.on("no_check_variants_order") && !format.unsortable();
         let mut buffer: Vec<Vf> = Vec::new();
         let mut prev_chr: Option<String> = None;
@@ -1601,7 +1654,20 @@ impl Runner {
                 }
                 prev_start = vf.start;
                 prev_chr = Some(vf.chr.clone());
+                if vr_synonyms {
+                    let syn = match (format == Format::Id, self.cache.as_ref().and_then(|c| c.dir.db.clone())) {
+                        (true, Some(db)) => db.variation_synonyms(vf.variation_name.as_deref().unwrap_or(""))?,
+                        _ => vec![],
+                    };
+                    vf.vr_synonyms = Some(syn);
+                }
                 buffer.push(vf);
+                // variant_recoder: a buffer is processed as soon as it is
+                // full, so its warnings go with its own lines
+                if self.sink.is_some() && buffer.len() >= buffer_size {
+                    let b = std::mem::take(&mut buffer);
+                    self.process_buffer(b, &mut out)?;
+                }
             }
         }
         if check_order && not_ordered > MAX_NOT_ORDERED_VARIANTS {
@@ -1614,6 +1680,7 @@ impl Runner {
             let b = std::mem::take(&mut buffer);
             self.process_buffer(b, &mut out)?;
         }
+        self.flush_captured_as(&mut out, VR_WARNINGS_END)?;
         out.flush().map_err(|e| e.to_string())?;
         drop(out);
         // Runner::finish: each plugin's finish(), then the stats
@@ -1848,6 +1915,42 @@ impl Runner {
     }
 
     fn process_buffer(&mut self, vfs: Vec<Vf>, out: &mut Box<dyn Write>) -> Result<(), String> {
+        if vfs.is_empty() {
+            return Ok(());
+        }
+        self.process_buffer_inner(vfs, out)?;
+        if self.sink.is_some() {
+            self.flush_captured(out)?;
+        }
+        Ok(())
+    }
+
+    /// --hgvsg_use_accession: each new chromosome's reference name, from
+    /// the RefSeq_genomic synonym (database) or an NC_ synonym (offline).
+    fn hgvsg_refs(&mut self, vfs: &[Vf]) -> Result<(), String> {
+        if !(self.oc.hgvsg && self.oc.hgvsg_use_accession) {
+            return Ok(());
+        }
+        for vf in vfs {
+            if self.oc.hgvsg_ref.contains_key(&vf.chr) {
+                continue;
+            }
+            let db = self.cache.as_ref().and_then(|c| c.dir.db.clone());
+            let name = match db {
+                Some(db) => db.core.refseq_genomic_name(&vf.chr)?,
+                None => {
+                    let mut nc: Vec<&String> = self.synonyms.get(&vf.chr).map(|s| s.iter().filter(|x| x.contains("NC_")).collect()).unwrap_or_default();
+                    nc.sort();
+                    nc.first().map(|s| s.to_string())
+                }
+            };
+            self.oc.hgvsg_ref.insert(vf.chr.clone(), name.unwrap_or_else(|| vf.chr.clone()));
+        }
+        Ok(())
+    }
+
+    fn process_buffer_inner(&mut self, vfs: Vec<Vf>, out: &mut Box<dyn Write>) -> Result<(), String> {
+        self.hgvsg_refs(&vfs)?;
         let (mut vfs, rejoin) = if self.oc.minimal { self.split_variants(vfs) } else { (vfs, false) };
         self.load_cache_regions(&vfs)?;
         self.db_lazy_domains(&vfs);
@@ -2065,7 +2168,13 @@ fn render_vf(vf: &Vf, va: &VfAnn, oc: &OutCfg, ctx: Option<&ChromCtx>, mut st: O
             } else {
                 log_vf(&mut st);
                 let hashes = of::vf_output_hashes(vf, va, oc, ctx, Some(of::Hash::new()), warn, st.as_deref_mut());
-                of::json_record(vf, hashes, &vfh, oc)
+                let mut j = of::json_record(vf, hashes, &vfh, oc);
+                if oc.vcf_string {
+                    if let J::O(m) = &mut j {
+                        m.insert("vcf_string".into(), of::vcf_string(vf, oc, ctx.map(|c| c.seq)));
+                    }
+                }
+                j
             };
             j.encode(s);
             s.push('\n');

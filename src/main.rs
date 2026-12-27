@@ -30,6 +30,9 @@ Ensembl databases (local copies, kept current; see vep-rs db --help):
   vep-rs db install --species SPECIES [--groups core,variation] [--regions 21]
   vep-rs db status | vep-rs db update
 
+Variant recoding (replaces variant_recoder; also the variant_recoder binary):
+  vep-rs variant_recoder --id rs699 [--species SPECIES] [--pretty]
+
 Cache conversion (replaces vep_convert_cache; also the vep_convert_cache binary):
   vep-rs convert_cache --dir DIR --species all --version all [--sereal]
 
@@ -39,7 +42,7 @@ Plugin data tools:
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() || (args[0] != "db" && args[0] != "install" && args[0] != "convert_cache" && args.iter().any(|a| a == "--help" || a == "-help" || a == "-h")) {
+    if args.is_empty() || (args[0] != "db" && args[0] != "install" && args[0] != "convert_cache" && args[0] != "variant_recoder" && args[0] != "recode" && args.iter().any(|a| a == "--help" || a == "-help" || a == "-h")) {
         print!("{USAGE}");
         return;
     }
@@ -47,6 +50,12 @@ fn main() {
         if let Err(e) = vep_rs::install::cli(&args[1..]) {
             eprintln!("ERROR: {}", e.trim_end());
             std::process::exit(2);
+        }
+        return;
+    }
+    if args[0] == "variant_recoder" || args[0] == "recode" {
+        if let Err(e) = vep_rs::recoder::cli(&args[1..]) {
+            die(&e);
         }
         return;
     }

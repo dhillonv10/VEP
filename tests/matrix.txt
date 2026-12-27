@@ -635,3 +635,4 @@ ser_h_everything   | clinvar21.vcf | --no_stats --everything | hser
 ser_h_freq         | clinvar21.vcf | --no_stats --check_existing --af --max_af --af_1kg --af_gnomade --af_gnomadg --pubmed --var_synonyms --clin_sig_allele 1 | hser
 ser_h_cell_type    | mixed21.vcf | --no_stats --regulatory --cell_type 'lung,K562_(f,_53_y),BJ_(m),HeLa-S3_(f,_31_y)' | hser
 ser_h_sv           | sv21.vcf | --no_stats --everything | hser
+db_hgvs_shift0     | yeast/hgvs.txt | --no_stats --format hgvs --symbol --hgvs --hgvsg --shift_hgvs 0 | ydb

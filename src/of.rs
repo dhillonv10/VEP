@@ -2461,6 +2461,11 @@ pub fn json_record(vf: &Vf, hashes: Vec<Hash>, vfh: &Hash, oc: &OutCfg) -> J {
     let as_ = if vf.allele_string.is_empty() { vf.class_so_term() } else { vf.allele_string.clone() };
     m.insert("allele_string".into(), J::S(as_));
     m.insert("assembly_name".into(), oc.assembly.clone().map(J::S).unwrap_or(J::Null));
+    if oc.is_vr && oc.var_synonyms {
+        if let Some(syn) = &vf.vr_synonyms {
+            m.insert("var_synonyms".into(), J::A(syn.iter().cloned().map(J::S).collect()));
+        }
+    }
     for (k, v) in vfh {
         if k == "Uploaded_variation" || k == "Location" {
             continue;
@@ -2633,6 +2638,20 @@ pub fn vcf_headers(oc: &OutCfg, info: &HeaderInfo) -> Vec<String> {
     headers.push(format!("##VEP-command-line='{}'", info.full_command));
     headers.push(col_heading);
     headers
+}
+
+/// variant_recoder's vcf_string: CHR-POS-REF-ALT from to_VCF_record, a
+/// list when there are several ALTs.
+pub fn vcf_string(vf: &Vf, oc: &OutCfg, chrom: Option<&[u8]>) -> J {
+    let _ = oc;
+    // VEP's parsers keep no vcf_record, so this is always rebuilt
+    let rec: Vec<String> = genomic::to_vcf_record(vf, chrom);
+    let one = |alt: &str| format!("{}-{}-{}-{}", vf.chr, rec[1], rec[3], alt);
+    if rec[4].contains(',') {
+        J::A(rec[4].split(',').map(|a| J::S(one(a))).collect())
+    } else {
+        J::S(one(&rec[4]))
+    }
 }
 
 /// The VCF output line for one VF.

@@ -671,8 +671,14 @@ fn build_full_command(raw: &Raw) -> String {
 impl Config {
     /// Build the configuration exactly as `vep` + Config->new + Runner::init do.
     pub fn from_args(args: &[String]) -> Result<Config, String> {
+        let raw = parse_argv(args, &specs())?;
+        Self::from_raw(raw)
+    }
+
+    /// Config::new on already-parsed options (as variant_recoder and haplo
+    /// pass their own option hash).
+    pub fn from_raw(mut raw: BTreeMap<String, PVal>) -> Result<Config, String> {
         let specs = specs();
-        let mut raw = parse_argv(args, &specs)?;
         // vep script: output_file is "=s@"; keep the last value
         if let Some(PVal::L(l)) = raw.get("output_file").cloned() {
             if l.len() > 1 {

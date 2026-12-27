@@ -206,9 +206,10 @@ pub fn hgvs_transcript_full(
     let mut lookup_order = 1;
     if !vfs.is_empty() && tr.strand != 1 {
         vfs = revcomp(&vfs);
-        if !shift_hgvs {
-            lookup_order = -1;
-        }
+    }
+    // Perl compares the variant's strand with the transcript's
+    if !vfs.is_empty() && t.vf_strand != tr.strand && !shift_hgvs {
+        lookup_order = -1;
     }
     if tlen < se + offset {
         return None;

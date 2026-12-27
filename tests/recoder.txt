@@ -1,0 +1,27 @@
+# variant_recoder parity: name | arguments (yeast databases on the MySQL
+# fixture server; DB is replaced by the connection options)
+vr_ids            | DB -i yeast/ids.txt
+vr_ids_pretty     | DB -i yeast/ids.txt --pretty
+vr_hgvs           | DB -i yeast/hgvs.txt
+vr_spdi           | DB -i yeast/spdi.txt
+vr_fixture_ids    | DB -i yeast/fixture_ids.txt --vcf_string
+vr_caid           | DB -i yeast/fixture_caid.txt
+vr_refseq_hgvs    | DB -i yeast/refseq_hgvs.txt
+vr_vcf            | DB -i yeast/fixture.vcf --vcf_string
+vr_db1k           | DB -i yeast/db1k.vcf --vcf_string
+vr_fields_all     | DB -i yeast/ids.txt --fields id,hgvsg,hgvsc,hgvsp,spdi,consequence_terms,gene_symbol --vcf_string --ga4gh_vrs
+vr_fields_id      | DB -i yeast/spdi.txt --fields id
+vr_fields_vcf     | DB -i yeast/hgvs.txt --fields vcf_string,hgvsc
+vr_syn_spdi       | DB -i yeast/spdi.txt --var_synonyms
+vr_ga4gh          | DB -i yeast/ids.txt --ga4gh_vrs
+vr_minimal        | DB -i yeast/hgvs.txt --minimal --vcf_string
+vr_pick           | DB -i yeast/hgvs.txt --pick
+vr_shift0         | DB -i yeast/hgvs.txt --shift_hgvs 0
+vr_failed0        | DB -i yeast/ids.txt --failed 0
+vr_mixed          | DB -i yeast/recoder/mixed.txt --vcf_string
+vr_id_data        | DB --id fixture_syn_819 --vcf_string --var_synonyms --pretty
+vr_none           | DB --id not_a_variant_name
+vr_mane           | DB --id s01-84 --mane_select
+vr_badopt         | DB --id s01-84 --no_such_option
+vr_help           | --help
+vr_syn_ids        | DB -i yeast/recoder/syn_ids.txt --var_synonyms

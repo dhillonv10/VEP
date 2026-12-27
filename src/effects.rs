@@ -1925,6 +1925,9 @@ pub struct HgvsCtx<'a> {
     pub exon: bool,
     pub cds_s: Option<i64>,
     pub cds_e: Option<i64>,
+    /// the variant's own strand (HGVS input on a reverse-strand transcript
+    /// keeps strand -1)
+    pub vf_strand: i64,
 }
 
 impl<'a> Tva<'a> {
@@ -1938,6 +1941,7 @@ impl<'a> Tva<'a> {
             exon: self.pre.exon,
             cds_s: self.c.cds_s,
             cds_e: self.c.cds_e,
+            vf_strand: self.vf_strand,
         }
     }
 

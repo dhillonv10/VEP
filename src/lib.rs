@@ -33,6 +33,7 @@ pub mod seq;
 pub mod sereal;
 pub mod htsidx;
 pub mod convert_cache;
+pub mod recoder;
 pub mod sql;
 pub mod stats;
 pub mod storable;
