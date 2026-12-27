@@ -8,7 +8,8 @@
 
 use crate::transcript::{Coding, Exon, Transcript};
 use flate2::read::MultiGzDecoder;
-use std::collections::HashMap;
+use crate::perlhash::PHash;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
@@ -510,6 +511,199 @@ impl ChromIndex {
             if t.end + flank >= lo {
                 out.push(i);
             }
+        }
+        out
+    }
+}
+
+/// The order in which VEP's GFF/GTF annotation source hands transcripts
+/// out, for output that leaks it (haplo writes one block per transcript in
+/// that order). VEP reads each 1 Mb bin with tabix, widening the scan
+/// while records overhang it, links records to parents in a hash keyed by
+/// record ID and returns `values %top_level`: Perl hash order, emulated
+/// here with PHash over the same keys.
+pub struct GxfOrder {
+    fmt: Format,
+    chroms: HashMap<String, Vec<ORec>>,
+    sorted: HashMap<String, bool>,
+    maxlen: HashMap<String, i64>,
+    /// bins already read (VEP keeps them in its region cache)
+    memo: std::cell::RefCell<HashMap<(String, i64), std::rc::Rc<Vec<(String, String)>>>>,
+}
+
+struct ORec {
+    start: i64,
+    end: i64,
+    md5: String,
+    key: String,
+    parents: Vec<String>,
+    is_gene: bool,
+    tr_id: String,
+}
+
+impl GxfOrder {
+    pub fn load(path: &Path, vep_compat: bool) -> Result<GxfOrder, String> {
+        use md5::{Digest, Md5};
+        let fmt = detect_format(path);
+        let include: &[&str] = if fmt == Format::Gff { GFF_INCLUDE } else { GTF_INCLUDE };
+        let mut chroms: HashMap<String, Vec<ORec>> = HashMap::new();
+        for line in open_text(path)?.lines() {
+            let line = line.map_err(|e| e.to_string())?;
+            if line.starts_with('#') || line.trim().is_empty() {
+                continue;
+            }
+            let f: Vec<&str> = line.split('\t').collect();
+            if f.len() < 9 {
+                continue;
+            }
+            let ftype = f[2];
+            let included = include.contains(&ftype);
+            if (vep_compat && !included) || (!vep_compat && ALWAYS_SKIP.contains(&ftype)) {
+                continue;
+            }
+            let (Ok(start), Ok(end)) = (f[3].parse::<i64>(), f[4].parse::<i64>()) else { continue };
+            let md5: String = Md5::digest(line.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+            let attrs = parse_attrs(fmt, f[8]);
+            let has_word = |s: &str| s.bytes().any(|b| b.is_ascii_alphanumeric() || b == b'_');
+            let (key, parents) = match fmt {
+                Format::Gff => {
+                    let id = ["ID", "Name", "id", "name"].iter().find_map(|k| attrs.get(*k).filter(|v| !v.is_empty() && v.as_str() != "0")).cloned();
+                    let key = id.filter(|v| has_word(v)).unwrap_or_else(|| md5.clone());
+                    let p = attrs.get("Parent").or_else(|| attrs.get("parent")).filter(|p| !p.is_empty());
+                    (key, p.map(|p| p.split(',').map(String::from).collect()).unwrap_or_default())
+                }
+                Format::Gtf => {
+                    let key = attrs.get(&format!("{ftype}_id")).filter(|v| !v.is_empty() && v.as_str() != "0").cloned().unwrap_or_else(|| md5.clone());
+                    let parent = match ftype.to_lowercase().as_str() {
+                        "exon" | "cds" | "stop_codon" => Some("transcript_id"),
+                        "transcript" => Some("gene_id"),
+                        _ => None,
+                    };
+                    let p = parent.and_then(|k| attrs.get(k)).filter(|p| !p.is_empty());
+                    (key, p.map(|p| p.split(',').map(String::from).collect()).unwrap_or_default())
+                }
+            };
+            let is_gene = ftype.contains("gene") || ftype == "processed_transcript" || ftype == "RNA";
+            let tr_id = strip_prefix_id(attrs.get("transcript_id").map(|s| s.as_str()).unwrap_or(&key));
+            chroms.entry(f[0].to_string()).or_default().push(ORec { start, end, md5, key, parents, is_gene, tr_id });
+        }
+        let mut sorted = HashMap::new();
+        let mut maxlen = HashMap::new();
+        for (c, v) in &chroms {
+            sorted.insert(c.clone(), v.windows(2).all(|w| w[0].start <= w[1].start));
+            maxlen.insert(c.clone(), v.iter().map(|r| r.end - r.start).max().unwrap_or(0));
+        }
+        Ok(GxfOrder { fmt, chroms, sorted, maxlen, memo: Default::default() })
+    }
+
+    /// _get_records_by_coords: records overlapping [s-1, e+1] (the tabix
+    /// query) up to the first starting after e, then rescans below and
+    /// above while included records overhang.
+    fn records(&self, c: &str, s: i64, e: i64, no_rescan: u8) -> Vec<usize> {
+        let Some(recs) = self.chroms.get(c) else { return vec![] };
+        let lo = if self.sorted[c] { recs.partition_point(|r| r.start < s - 1 - self.maxlen[c]) } else { 0 };
+        let (mut min, mut max) = (10_000_000_000i64, 0i64);
+        let mut out = Vec::new();
+        for (i, r) in recs.iter().enumerate().skip(lo) {
+            if r.end < s - 1 || r.start > e + 1 {
+                if self.sorted[c] && r.start > e + 1 {
+                    break;
+                }
+                continue;
+            }
+            if r.start > e {
+                break;
+            }
+            match no_rescan {
+                1 => min = min.min(r.start),
+                2 => max = max.max(r.end),
+                _ => {
+                    min = min.min(r.start);
+                    max = max.max(r.end);
+                }
+            }
+            out.push(i);
+        }
+        if min < s {
+            let mut below = self.records(c, min, s - 1, 1);
+            below.extend(out);
+            out = below;
+        }
+        if max > e {
+            out.extend(self.records(c, e + 1, max, 2));
+        }
+        out
+    }
+
+    /// Transcript IDs (as vep-rs names transcripts) of one bin, in the
+    /// order _create_transcripts gives them.
+    fn bin(&self, c: &str, bin: i64) -> Vec<(String, String)> {
+        let Some(recs) = self.chroms.get(c) else { return vec![] };
+        let mut seen = HashSet::new();
+        let list: Vec<&ORec> = self.records(c, bin * 1_000_000 + 1, (bin + 1) * 1_000_000, 0).into_iter().map(|i| &recs[i]).filter(|r| seen.insert(r.md5.as_str())).collect();
+        let mut top: PHash<usize> = PHash::new();
+        let mut children: Vec<Vec<usize>> = vec![Vec::new(); list.len()];
+        let mut linked: HashSet<(String, String, i64)> = HashSet::new();
+        let mut orphans = Vec::new();
+        for (i, r) in list.iter().enumerate() {
+            for p in r.parents.iter().filter(|p| !p.is_empty()) {
+                if let Some(&t) = top.get(p) {
+                    children[t].push(i);
+                    linked.insert((p.clone(), r.key.clone(), r.start));
+                } else {
+                    orphans.push(i);
+                }
+            }
+            top.insert(&r.key, i);
+        }
+        for i in orphans {
+            let r = list[i];
+            for p in r.parents.iter().filter(|p| !p.is_empty()) {
+                if linked.contains(&(p.clone(), r.key.clone(), r.start)) {
+                    continue;
+                }
+                if let Some(&t) = top.get(p) {
+                    children[t].push(i);
+                    linked.insert((p.clone(), r.key.clone(), r.start));
+                }
+            }
+        }
+        let keys: Vec<String> = top.keys().into_iter().map(String::from).collect();
+        for k in keys {
+            let r = list[top.get(&k).copied().unwrap()];
+            if r.parents.first().is_some_and(|p| !p.is_empty()) {
+                top.remove(&k);
+            }
+        }
+        let _ = self.fmt;
+        let mut out = Vec::new();
+        for &i in top.values() {
+            let r = list[i];
+            let trs = if r.is_gene { children[i].clone() } else { vec![i] };
+            for t in trs {
+                out.push((list[t].tr_id.clone(), list[t].md5.clone()));
+            }
+        }
+        out
+    }
+
+    /// The transcripts of the given bins, in order and without repeats
+    /// (merge_features keys on the record's md5).
+    pub fn order(&self, c: &str, bins: &[i64]) -> Vec<String> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for &b in bins {
+            let k = (c.to_string(), b);
+            let got = self.memo.borrow().get(&k).cloned();
+            let v = match got {
+                Some(v) => v,
+                None => {
+                    let v = std::rc::Rc::new(self.bin(c, b));
+                    self.memo.borrow_mut().insert(k, v.clone());
+                    v
+                }
+            };
+            out.extend(v.iter().filter(|(_, m)| seen.insert(m.clone())).map(|(t, _)| t.clone()));
         }
         out
     }

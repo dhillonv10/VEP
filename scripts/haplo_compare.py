@@ -74,8 +74,11 @@ def sanitize(lines):
 def make_inputs():
     srcs = {
         "yeast_small": read_lines(os.path.join(T, "yeast/ld/sgrp_I.vcf.gz"))[:150],
+        "yeast_I": read_lines(os.path.join(T, "yeast/ld/sgrp_I.vcf.gz")),
         "yeast_II": read_lines(os.path.join(T, "yeast/ld/sgrp_II.vcf.gz")),
-        "h21": read_lines(os.path.join(T, "mixed21.vcf")),
+        # every sixth record: Perl's haplo needs hours for all of them
+        "h21": [l for i, l in enumerate(x for x in read_lines(os.path.join(T, "mixed21.vcf")) if not x.startswith("#"))
+                if i % 6 == 0],
         "nohit": [
             "##fileformat=VCFv4.2",
             "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tA\tB",
@@ -83,6 +86,7 @@ def make_inputs():
             "I\t1\tn1\tC\tA\t.\t.\t.\tGT\t0|1\t0|0",
         ],
     }
+    srcs["h21"] = [l for l in read_lines(os.path.join(T, "mixed21.vcf")) if l.startswith("#")] + srcs["h21"]
     for name, lines in srcs.items():
         p = os.path.join(HD, name + ".vcf")
         if not os.path.exists(p):

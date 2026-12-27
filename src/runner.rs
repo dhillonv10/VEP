@@ -2382,7 +2382,23 @@ impl Runner {
     /// in turn (in file order), duplicates merged, those beyond the
     /// buffer's span (plus the up/downstream distance) dropped; each with
     /// its sequences.
-    pub fn haplo_features(&mut self, chr: &str, coords: &[(i64, i64)]) -> Result<Vec<(Transcript, TrSeqs)>, String> {
+    /// The GFF/GTF sources' transcript order (haplo in GFF mode); None
+    /// with a cache or database.
+    pub fn haplo_gxf_orders(&self) -> Result<Option<Vec<crate::annotation::GxfOrder>>, String> {
+        if self.cache.is_some() {
+            return Ok(None);
+        }
+        let mut v = Vec::new();
+        for c in self.cfg.list("custom") {
+            let spec = parse_custom(&c)?;
+            if matches!(spec.format.as_str(), "gff" | "gtf") {
+                v.push(crate::annotation::GxfOrder::load(Path::new(&spec.file), self.oc.vep_compat)?);
+            }
+        }
+        Ok(Some(v))
+    }
+
+    pub fn haplo_features(&mut self, chr: &str, coords: &[(i64, i64)], gxf: Option<&[crate::annotation::GxfOrder]>) -> Result<Vec<(Transcript, TrSeqs)>, String> {
         let ud = self.oc.up.max(self.oc.down);
         let (min, max) = coords.iter().fold((i64::MAX, i64::MIN), |(a, b), &(s, e)| (a.min(s.min(e)), b.max(s.max(e))));
         let trs: Vec<Transcript> = if self.cache.is_some() {
@@ -2412,7 +2428,28 @@ impl Runner {
             }
         } else {
             let Some(key) = self.chrom_key(chr) else { return Ok(vec![]) };
-            self.chroms[&key].index.transcripts.clone()
+            let mut trs = self.chroms[&key].index.transcripts.clone();
+            if let Some(gxf) = gxf {
+                // VEP's order: bins as the buffer meets them, each bin's
+                // transcripts in its hash order
+                let mut bins: Vec<i64> = Vec::new();
+                for &(s, e) in coords {
+                    for b in (s - ud - 1).div_euclid(1_000_000)..=(e + ud - 1).div_euclid(1_000_000) {
+                        if !bins.contains(&b) {
+                            bins.push(b);
+                        }
+                    }
+                }
+                let mut rank: HashMap<String, usize> = HashMap::new();
+                for g in gxf {
+                    for id in g.order(&key, &bins) {
+                        let n = rank.len();
+                        rank.entry(id).or_insert(n);
+                    }
+                }
+                trs.sort_by_key(|t| rank.get(&t.id).copied().unwrap_or(usize::MAX));
+            }
+            trs
         };
         let trs: Vec<Transcript> = trs.into_iter().filter(|t| t.start <= max + ud && t.end >= min - ud).collect();
         let seq = self.chrom_seq(chr).or_else(|| {

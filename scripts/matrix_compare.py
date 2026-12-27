@@ -177,15 +177,18 @@ def rundir_diffs(name):
     tl, rl = listing(td), listing(rd)
     bad = sorted(set(tl) ^ set(rl))
     def sqlite_dump(p):
-        # SQLite files: the same tables and rows (the bytes differ by library)
-        import sqlite3
+        # SQLite files: the same tables and rows (the bytes differ by library),
+        # streamed into a digest (LocalID's databases run to a gigabyte)
+        import hashlib, sqlite3
         db = sqlite3.connect(p)
-        out = []
-        for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"):
-            out.append(("table", t))
-            out.extend(db.execute('SELECT * FROM "%s" ORDER BY rowid' % t))
-        out.extend(db.execute("SELECT type, name, tbl_name FROM sqlite_master WHERE type='index' ORDER BY name"))
-        return out
+        h = hashlib.sha256()
+        for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall():
+            h.update(repr(("table", t)).encode())
+            for row in db.execute('SELECT * FROM "%s" ORDER BY rowid' % t):
+                h.update(repr(row).encode())
+        for row in db.execute("SELECT type, name, tbl_name FROM sqlite_master WHERE type='index' ORDER BY name"):
+            h.update(repr(row).encode())
+        return ("sqlite", h.hexdigest())
     def content(p):
         head = open(p, "rb").read(16)
         if head == b"SQLite format 3\0":

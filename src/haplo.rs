@@ -802,7 +802,7 @@ impl Thc {
         let ref_name = if h.cds {
             self.tr.id.clone()
         } else {
-            self.tr.cache.as_ref().and_then(|c| c.protein.clone().or_else(|| c.tl_stable_id.clone())).filter(|p| !p.is_empty()).unwrap_or_else(|| format!("{}.p", self.tr.id))
+            self.tr.cache.as_ref().and_then(|c| c.protein.clone().or_else(|| c.tl_stable_id.clone())).or_else(|| self.tr.coding.as_ref().and_then(|c| c.protein_id.clone())).filter(|p| !p.is_empty()).unwrap_or_else(|| format!("{}.p", self.tr.id))
         };
         let name = format!("{ref_name}:{}", if names.is_empty() { "REF".to_string() } else { names.join(",") });
         let mut flags = Vec::new();
@@ -1098,6 +1098,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
     };
     let ploidy = runner.haplo_ploidy();
     let tree_items = runner.haplo_tree()?;
+    let gxf = runner.haplo_gxf_orders()?;
     let tree = Tree::new(tree_items);
     let mut vcf = VcfIn::open(&input)?;
     let samples = vcf.samples.clone();
@@ -1147,7 +1148,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
             }
         }
         let coords: Vec<(i64, i64)> = buffer.iter().map(|v| (v.start, v.end)).collect();
-        let features = runner.haplo_features(&chr, &coords)?;
+        let features = runner.haplo_features(&chr, &coords, gxf.as_deref())?;
         let cx = Ctx { vfs: &buffer, samples: &samples, ploidy };
         let mut thcs = Vec::new();
         for (tr, sq) in features {
@@ -1194,10 +1195,12 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                 }
             }
             list.sort_by(|a, b| thc.count(b.0).cmp(&thc.count(a.0)).then(a.1.name.cmp(&b.1.name)));
+            // several CDS haplotypes can share one protein haplotype
+            let mut pviews: HashMap<String, HapView> = HashMap::new();
             for (h, v) in list {
                 let ph_hex = h.other_hexes.keys().first().map(|s| s.to_string()).unwrap_or_default();
                 let Some(ph) = thc.prot_haps.get(&ph_hex) else { continue };
-                let pv = thc.view(ph, &cx, &mats, &d2v);
+                let pv = pviews.entry(ph_hex.clone()).or_insert_with(|| thc.view(ph, &cx, &mats, &d2v));
                 let fr = freqs.get(&ph.hex).map(|rows| freqs_for(rows, &thc.tr.id)).unwrap_or_default();
                 let vfs: Vec<String> = thc.haplotype_vfs(h, &cx).into_iter().map(|vi| buffer[vi].name.clone().unwrap_or_default()).collect();
                 let mut sc: Vec<(&str, &i64)> = h.samples.iter().collect();
