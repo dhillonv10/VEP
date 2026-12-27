@@ -1,5 +1,7 @@
 //! Reference FASTA access. Plain FASTA uses a `.fai` index (created in
-//! memory if absent); gzip FASTA is streamed once per requested chromosome.
+//! memory if absent). bgzip FASTA is read at random through its `.fai` and
+//! `.gzi` indexes, which are written beside it when absent, as htslib's
+//! faidx does; plain gzip FASTA is streamed once per requested chromosome.
 //! Whole chromosomes are held in memory, one at a time, upper-cased.
 
 use std::collections::HashMap;
@@ -18,6 +20,8 @@ struct FaiEntry {
 pub struct Genome {
     path: PathBuf,
     gz: bool,
+    /// bgzip: (compressed, uncompressed) offsets of the blocks
+    bgzf: Option<Vec<(u64, u64)>>,
     index: HashMap<String, FaiEntry>,
     names: Vec<String>,
     lens: HashMap<String, i64>,
@@ -40,8 +44,10 @@ fn is_gz(p: &Path) -> std::io::Result<bool> {
 impl Genome {
     pub fn open(path: &Path) -> Result<Genome, String> {
         let gz = is_gz(path).map_err(|e| format!("cannot open FASTA {}: {e}", path.display()))?;
-        let mut g = Genome { path: path.to_path_buf(), gz, index: HashMap::new(), names: vec![], lens: HashMap::new(), current: None, keep_case: false, loader: None };
-        if gz {
+        let mut g = Genome { path: path.to_path_buf(), gz, bgzf: None, index: HashMap::new(), names: vec![], lens: HashMap::new(), current: None, keep_case: false, loader: None };
+        if gz && is_bgzf(path) {
+            g.open_bgzf()?;
+        } else if gz {
             g.scan_names_gz()?;
         } else {
             let fai = PathBuf::from(format!("{}.fai", path.display()));
@@ -56,7 +62,7 @@ impl Genome {
 
     /// A genome whose sequences come from a function.
     pub fn from_loader(names: Vec<String>, lens: HashMap<String, i64>, loader: Loader) -> Genome {
-        Genome { path: PathBuf::new(), gz: false, index: HashMap::new(), names, lens, current: None, keep_case: false, loader: Some(loader) }
+        Genome { path: PathBuf::new(), gz: false, bgzf: None, index: HashMap::new(), names, lens, current: None, keep_case: false, loader: Some(loader) }
     }
 
     fn read_fai(&mut self, fai: &Path) -> Result<(), String> {
@@ -79,7 +85,39 @@ impl Genome {
 
     fn build_fai(&mut self) -> Result<(), String> {
         let f = File::open(&self.path).map_err(|e| e.to_string())?;
-        let mut r = BufReader::with_capacity(1 << 20, f);
+        self.build_fai_from(BufReader::with_capacity(1 << 20, f))
+    }
+
+    /// bgzip FASTA: the .gzi and .fai indexes, read or made (and saved
+    /// beside the file when it can be written there).
+    fn open_bgzf(&mut self) -> Result<(), String> {
+        let gzi = PathBuf::from(format!("{}.gzi", self.path.display()));
+        let blocks = match std::fs::read(&gzi).ok().and_then(|b| parse_gzi(&b)) {
+            Some(b) => b,
+            None => {
+                let b = scan_bgzf_blocks(&self.path)?;
+                let _ = std::fs::write(&gzi, gzi_bytes(&b));
+                b
+            }
+        };
+        self.bgzf = Some(blocks);
+        let fai = PathBuf::from(format!("{}.fai", self.path.display()));
+        if fai.exists() {
+            self.read_fai(&fai)
+        } else {
+            let f = File::open(&self.path).map_err(|e| e.to_string())?;
+            self.build_fai_from(BufReader::with_capacity(1 << 20, flate2::read::MultiGzDecoder::new(f)))?;
+            let mut text = String::new();
+            for n in &self.names {
+                let e = &self.index[n];
+                text.push_str(&format!("{n}\t{}\t{}\t{}\t{}\n", e.len, e.offset, e.line_bases, e.line_bytes));
+            }
+            let _ = std::fs::write(&fai, text);
+            Ok(())
+        }
+    }
+
+    fn build_fai_from<R: BufRead>(&mut self, mut r: R) -> Result<(), String> {
         let mut pos: u64 = 0;
         let mut line = Vec::new();
         let mut cur: Option<(String, FaiEntry)> = None;
@@ -185,7 +223,7 @@ impl Genome {
         }
         let arc = match &self.loader {
             Some(l) => l(&real)?,
-            None => Arc::new(if self.gz { self.load_gz(&real) } else { self.load_plain(&real) }?),
+            None => Arc::new(if self.gz && self.bgzf.is_none() { self.load_gz(&real) } else { self.load_plain(&real) }?),
         };
         self.current = Some((real, arc.clone()));
         Some(arc)
@@ -193,8 +231,23 @@ impl Genome {
 
     fn load_plain(&self, name: &str) -> Option<Vec<u8>> {
         let e = self.index.get(name)?;
-        let mut f = File::open(&self.path).ok()?;
-        f.seek(SeekFrom::Start(e.offset)).ok()?;
+        let mut f: Box<dyn Read> = match &self.bgzf {
+            Some(blocks) => {
+                // the last block starting at or before the offset
+                let i = blocks.partition_point(|b| b.1 <= e.offset).saturating_sub(1);
+                let (c, u) = blocks.get(i).copied().unwrap_or((0, 0));
+                let mut file = File::open(&self.path).ok()?;
+                file.seek(SeekFrom::Start(c)).ok()?;
+                let mut d = flate2::read::MultiGzDecoder::new(BufReader::with_capacity(1 << 20, file));
+                std::io::copy(&mut (&mut d).take(e.offset - u), &mut std::io::sink()).ok()?;
+                Box::new(d)
+            }
+            None => {
+                let mut file = File::open(&self.path).ok()?;
+                file.seek(SeekFrom::Start(e.offset)).ok()?;
+                Box::new(file)
+            }
+        };
         let nlines = if e.line_bases == 0 { 0 } else { e.len.div_ceil(e.line_bases) };
         let mut raw = vec![0u8; (nlines * e.line_bytes).max(e.len) as usize];
         let mut got = 0;
@@ -240,6 +293,68 @@ impl Genome {
         }
         if inside { Some(seq) } else { None }
     }
+}
+
+/// A BGZF file: gzip members carrying the BC extra subfield.
+fn is_bgzf(p: &Path) -> bool {
+    let mut h = [0u8; 16];
+    File::open(p).and_then(|mut f| f.read_exact(&mut h)).is_ok() && h[0] == 0x1f && h[1] == 0x8b && h[3] & 4 != 0 && h[12] == b'B' && h[13] == b'C'
+}
+
+/// A .gzi index: a count, then (compressed, uncompressed) offset pairs
+/// after the first block's (0, 0).
+fn parse_gzi(b: &[u8]) -> Option<Vec<(u64, u64)>> {
+    let u = |i: usize| b.get(i..i + 8).map(|x| u64::from_le_bytes(x.try_into().unwrap()));
+    let n = u(0)? as usize;
+    let mut out = vec![(0, 0)];
+    for k in 0..n {
+        out.push((u(8 + 16 * k)?, u(16 + 16 * k)?));
+    }
+    Some(out)
+}
+
+fn gzi_bytes(blocks: &[(u64, u64)]) -> Vec<u8> {
+    let rest = &blocks[1.min(blocks.len())..];
+    let mut out = (rest.len() as u64).to_le_bytes().to_vec();
+    for (c, u) in rest {
+        out.extend(c.to_le_bytes());
+        out.extend(u.to_le_bytes());
+    }
+    out
+}
+
+/// The blocks of a BGZF file from their headers (BSIZE) and trailers
+/// (ISIZE), without inflating them; the empty end-of-file block is left
+/// out, as bgzip leaves it out of its index.
+fn scan_bgzf_blocks(p: &Path) -> Result<Vec<(u64, u64)>, String> {
+    let mut f = BufReader::new(File::open(p).map_err(|e| e.to_string())?);
+    let (mut c, mut u) = (0u64, 0u64);
+    let mut out = Vec::new();
+    loop {
+        let mut h = [0u8; 18];
+        match f.read_exact(&mut h) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(e.to_string()),
+        }
+        if h[12] != b'B' || h[13] != b'C' {
+            return Err(format!("{} is not a BGZF file", p.display()));
+        }
+        let bsize = u16::from_le_bytes([h[16], h[17]]) as u64 + 1;
+        f.seek_relative(bsize as i64 - 18 - 4).map_err(|e| e.to_string())?;
+        let mut t = [0u8; 4];
+        f.read_exact(&mut t).map_err(|e| e.to_string())?;
+        let isize = u32::from_le_bytes(t) as u64;
+        if isize > 0 {
+            out.push((c, u));
+        }
+        c += bsize;
+        u += isize;
+    }
+    if out.is_empty() {
+        out.push((0, 0));
+    }
+    Ok(out)
 }
 
 /// 1-based inclusive fetch from a chromosome; positions outside are dropped.
