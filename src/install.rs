@@ -24,17 +24,28 @@ vep-rs install: download VEP caches and FASTA files (replaces INSTALL.pl)
   vep-rs install --status [--check]     installed caches and whether they are current
   vep-rs install --update [--remove_old] refresh every installed cache (and its FASTA)
 
-Options (INSTALL.pl names work too, in any case):
-  --cache | --fasta | --AUTO cf     what to install (c = cache, f = FASTA)
-  --species LIST                    comma-separated species (default homo_sapiens)
+Options (INSTALL.pl names work too, in any case; VEP_{OPTION} environment
+variables such as VEP_CACHEDIR fill in options not given, as in INSTALL.pl):
+  --cache | --fasta | --AUTO cf     what to install (c = cache, f = FASTA; a, l and p
+                                    are accepted: there is no API to install and the
+                                    plugins are built in)
+  --species LIST                    comma-separated species (default homo_sapiens;
+                                    homo_sapiens_refseq / _merged; all)
   --assembly NAME                   e.g. GRCh38, GRCh37 (default: the newest)
   --cache_version N                 Ensembl release (default: the newest)
   --refseq | --merged               the RefSeq or merged cache
   --division D                      vertebrates (default), fungi, plants, metazoa, protists
   --dir_cache | --CACHEDIR DIR      default $HOME/.vep
-  --url URL / --eg_url URL          Ensembl / Ensembl Genomes FTP bases
+  --url URL / --eg_url URL          Ensembl / Ensembl Genomes FTP bases (or a local mirror)
+  --CACHEURL URL | -u               the indexed_vep_cache directory itself (URL or directory)
+  --FASTAURL URL | -f               the directory holding {species}/dna/
+  --CONVERT | -t                    run convert_cache on each installed cache
+  --PLUGINS LIST | -g               check plugin names (all are built in)
   --remove_old                      after --update, delete the older releases
   --quiet
+
+With no options in a terminal, vep-rs install asks which caches to install,
+as INSTALL.pl does.
 
 The same checks run on every vep-rs annotation run: when the cache is
 older than the newest Ensembl release, vep-rs warns and names the command
@@ -313,6 +324,13 @@ pub struct Opts {
     pub cache: bool,
     pub fasta: bool,
     pub quiet: bool,
+    /// INSTALL.pl --CACHEURL: the indexed cache directory itself (a URL or
+    /// a local directory)
+    pub cache_url: Option<String>,
+    /// INSTALL.pl --FASTAURL: the directory holding {species}/dna/
+    pub fasta_url: Option<String>,
+    /// INSTALL.pl --CONVERT: run convert_cache on each installed cache
+    pub convert: bool,
 }
 
 /// The cache directory name for a kind: 115_GRCh38, 115_GRCh38 under
@@ -385,7 +403,10 @@ pub fn install_cache(o: &Opts, species: &str, cf: &CacheFile, release: u32) -> R
 /// Install the toplevel (or primary assembly) FASTA, bgzipped with its
 /// indexes where Ensembl provides them, into `dir`.
 pub fn install_fasta(o: &Opts, species: &str, division: &str, release: u32, assembly: &str, dir: &Path) -> Result<PathBuf, String> {
-    let base = fasta_base(&o.sites, division, release, species);
+    let base = match &o.fasta_url {
+        Some(u) => format!("{}/{species}", u.trim_end_matches('/')),
+        None => fasta_base(&o.sites, division, release, species),
+    };
     let pick = |names: &[String]| -> Option<String> {
         let asm = format!(".{assembly}.");
         let ok = |n: &&String| n.contains(&asm) || assembly.is_empty();
@@ -586,48 +607,137 @@ impl Opts {
             cache: self.cache,
             fasta: self.fasta,
             quiet: self.quiet,
+            cache_url: self.cache_url.clone(),
+            fasta_url: self.fasta_url.clone(),
+            convert: self.convert,
         }
     }
 }
 
-pub fn run(o: &Opts) -> Result<(), String> {
-    let release = match o.release {
+/// The cache to install: from --CACHEURL when given (the newest release
+/// there unless one was asked for), else from the release's directory.
+fn locate(o: &Opts, species: &str, release: Option<u32>) -> Result<(CacheFile, u32), String> {
+    if let Some(base) = &o.cache_url {
+        let base = base.trim_end_matches('/').to_string();
+        let names = ensdb::listing(&base)?;
+        let mut files: Vec<(u32, String, String)> = cache_files(&names, species, &o.kind)
+            .into_iter()
+            .filter(|(v, asm, _)| release.is_none_or(|r| r == *v) && o.assembly.as_deref().is_none_or(|a| a.eq_ignore_ascii_case(asm)))
+            .collect();
+        files.sort();
+        let (v, asm, f) = files.pop().ok_or_else(|| format!("no {species} cache at {base}"))?;
+        let division = if o.division.is_empty() { "vertebrates".into() } else { o.division.clone() };
+        return Ok((CacheFile { division, base, file: f, version: v, assembly: asm }, release.unwrap_or(v)));
+    }
+    let release = match release {
         Some(r) => r,
         None => ensdb::latest_release(&o.sites.ens)?,
     };
-    if release > crate::of::API_VERSION.parse::<u32>().unwrap_or(0) && !o.quiet {
-        eprintln!(
-            "Note: vep-rs implements VEP {} annotation; release {release} data uses the same formats",
-            crate::of::API_VERSION
-        );
+    Ok((locate_cache(&o.sites, &o.division, species, &o.kind, release, o.assembly.as_deref())?, release))
+}
+
+pub fn run(o: &Opts) -> Result<(), String> {
+    let release = match (o.release, &o.cache_url) {
+        (Some(r), _) => Some(r),
+        (None, Some(_)) => None,
+        (None, None) => Some(ensdb::latest_release(&o.sites.ens)?),
+    };
+    if let Some(release) = release {
+        if release > crate::of::API_VERSION.parse::<u32>().unwrap_or(0) && !o.quiet {
+            eprintln!(
+                "Note: vep-rs implements VEP {} annotation; release {release} data uses the same formats",
+                crate::of::API_VERSION
+            );
+        }
     }
     for species in &o.species {
-        let mut dir: Option<(PathBuf, String, String)> = None;
+        // INSTALL.pl's names for the RefSeq and merged caches
+        let (species, kind) = match species.rsplit_once('_') {
+            Some((sp, k)) if k == "refseq" || k == "merged" => (sp.to_string(), k.to_string()),
+            _ => (species.clone(), o.kind.clone()),
+        };
+        let o = &Opts { kind, species: vec![], ..o.clone_opts() };
+        let mut dir: Option<(PathBuf, String, String, u32)> = None;
         if o.cache {
-            let cf = locate_cache(&o.sites, &o.division, species, &o.kind, release, o.assembly.as_deref())?;
-            let d = install_cache(o, species, &cf, release)?;
-            dir = Some((d, cf.division.clone(), cf.assembly.clone()));
+            let (cf, rel) = locate(o, &species, release)?;
+            let d = install_cache(o, &species, &cf, rel)?;
+            if o.convert {
+                let args: Vec<String> = ["--dir", &o.cache_dir.to_string_lossy(), "--species", &species_dir(&species, &o.kind), "--version", &format!("{}_{}", cf.version, cf.assembly), "--quiet"]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect();
+                crate::convert_cache::cli(&args)?;
+            }
+            dir = Some((d, cf.division.clone(), cf.assembly.clone(), rel));
         }
         if o.fasta {
-            let (d, div, asm) = match dir {
+            let (d, div, asm, rel) = match dir {
                 Some(x) => x,
                 None => {
                     // FASTA only: into the cache directory it would belong to
-                    let cf = locate_cache(&o.sites, &o.division, species, &o.kind, release, o.assembly.as_deref())?;
-                    let d = o.cache_dir.join(species_dir(species, &o.kind)).join(format!("{}_{}", cf.version, cf.assembly));
-                    (d, cf.division, cf.assembly)
+                    let (cf, rel) = locate(o, &species, release)?;
+                    let d = o.cache_dir.join(species_dir(&species, &o.kind)).join(format!("{}_{}", cf.version, cf.assembly));
+                    (d, cf.division, cf.assembly, rel)
                 }
             };
-            let f = install_fasta(o, species, &div, release, &asm, &d)?;
+            let f = install_fasta(o, &species, &div, rel, &asm, &d)?;
             say(o.quiet, &format!("Installed FASTA {}", f.display()));
         }
     }
     Ok(())
 }
 
-pub fn cli(args: &[String]) -> Result<(), String> {
+/// INSTALL.pl's options and ours: (name, aliases, takes a value).
+const OPTS: &[(&str, &[&str], bool)] = &[
+    ("auto", &["a"], true),
+    ("species", &["s"], true),
+    ("assembly", &["y"], true),
+    ("dir_cache", &["c", "cachedir", "cache_dir", "dir"], true),
+    ("cache_version", &["e", "v", "version"], true),
+    ("cache_url", &["u", "cacheurl"], true),
+    ("fasta_url", &["f", "fastaurl"], true),
+    ("url", &[], true),
+    ("eg_url", &[], true),
+    ("division", &[], true),
+    ("plugins", &["g"], true),
+    ("pluginsdir", &["r", "plugins_dir"], true),
+    ("pluginurl", &["plugin_url"], true),
+    ("skip_plugins", &[], true),
+    ("destdir", &["d", "dest_dir"], true),
+    ("bioperl", &["b", "bioperl_url"], true),
+    ("githubtoken", &["github_token"], true),
+    ("cache", &[], false),
+    ("fasta", &[], false),
+    ("refseq", &[], false),
+    ("merged", &[], false),
+    ("update", &[], false),
+    ("status", &[], false),
+    ("check", &[], false),
+    ("remove_old", &[], false),
+    ("quiet", &["q"], false),
+    ("help", &["h"], false),
+    ("no_update", &["n"], false),
+    ("no_plugins", &[], false),
+    ("convert", &["t"], false),
+    ("prefer_bin", &["p"], false),
+    ("test", &[], false),
+    ("no_test", &[], false),
+    ("no_htslib", &["l"], false),
+    ("no_bioperl", &[], false),
+    ("use_https_proto", &[], false),
+];
+
+/// INSTALL.pl reads VEP_{OPTION} environment variables for options not
+/// given (its option names, e.g. VEP_CACHEDIR, VEP_SPECIES, VEP_AUTO).
+const ENV_OPTS: &[(&str, &str)] = &[
+    ("AUTO", "auto"), ("SPECIES", "species"), ("ASSEMBLY", "assembly"), ("CACHEDIR", "dir_cache"),
+    ("CACHE_VERSION", "cache_version"), ("CACHEURL", "cache_url"), ("FASTAURL", "fasta_url"),
+    ("PLUGINS", "plugins"), ("PLUGINSDIR", "pluginsdir"), ("DESTDIR", "destdir"), ("QUIET", "quiet"),
+    ("NO_UPDATE", "no_update"), ("CONVERT", "convert"), ("NO_PLUGINS", "no_plugins"),
+];
+
+fn parse_opts(args: &[String]) -> Result<HashMap<String, String>, String> {
     let mut opts: HashMap<String, String> = HashMap::new();
-    let flags = ["cache", "fasta", "refseq", "merged", "update", "status", "check", "remove_old", "quiet", "help", "no_update"];
     let mut i = 0;
     while i < args.len() {
         let a = args[i].trim_start_matches('-').to_ascii_lowercase();
@@ -635,49 +745,140 @@ pub fn cli(args: &[String]) -> Result<(), String> {
             Some((k, v)) => (k.to_string(), Some(v.to_string())),
             None => (a.clone(), None),
         };
-        let k = match k.as_str() {
-            "a" => "auto".into(),
-            "s" => "species".into(),
-            "y" => "assembly".into(),
-            "c" | "cachedir" => "dir_cache".into(),
-            "v" | "version" => "cache_version".into(),
-            "q" => "quiet".into(),
-            "u" => "update".into(),
-            _ => k,
+        let Some(&(name, _, takes)) = OPTS.iter().find(|(n, al, _)| *n == k || al.contains(&k.as_str())) else {
+            return Err(format!("Unknown option: {k}\nERROR: Failed to parse arguments"));
         };
-        if flags.contains(&k.as_str()) {
-            opts.insert(k, "1".into());
-        } else {
+        if takes {
             let v = match inline {
                 Some(v) => v,
                 None => {
                     i += 1;
-                    args.get(i).cloned().ok_or_else(|| format!("--{k} needs a value"))?
+                    args.get(i).cloned().ok_or_else(|| format!("Option {k} requires an argument\nERROR: Failed to parse arguments"))?
                 }
             };
-            opts.insert(k, v);
+            opts.insert(name.to_string(), v);
+        } else {
+            opts.insert(name.to_string(), "1".into());
         }
         i += 1;
     }
+    for (env, name) in ENV_OPTS {
+        if let Ok(v) = std::env::var(format!("VEP_{env}")) {
+            if !v.is_empty() && !opts.contains_key(*name) {
+                opts.insert(name.to_string(), v);
+            }
+        }
+    }
+    Ok(opts)
+}
+
+/// INSTALL.pl --AUTO p / --PLUGINS: the plugins are compiled into vep-rs,
+/// so this only checks the names.
+fn plugins_step(list: &str, quiet: bool) -> Result<(), String> {
+    let names = crate::plugins::names();
+    let wanted: Vec<&str> = if list.eq_ignore_ascii_case("all") { names.clone() } else { list.split(',').map(str::trim).filter(|s| !s.is_empty()).collect() };
+    for w in &wanted {
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(w)) {
+            return Err(format!("ERROR: No plugin named {w} (vep-rs has: {})", names.join(", ")));
+        }
+    }
+    say(quiet, &format!("{} plugin(s) requested; all are built into vep-rs, nothing to download. Their data files are still needed.", wanted.len()));
+    Ok(())
+}
+
+fn ask(prompt: &str) -> String {
+    print!("{prompt}");
+    let _ = std::io::stdout().flush();
+    let mut s = String::new();
+    let _ = std::io::stdin().read_line(&mut s);
+    s.trim().to_string()
+}
+
+/// INSTALL.pl's questions, for a run in a terminal with nothing to do
+/// given: which caches, then FASTA for them.
+fn interactive(o: &mut Opts) -> Result<(), String> {
+    println!("\nvep-rs needs no API, BioPerl or htslib installation: only data.");
+    println!("\nThe VEP can either connect to remote or local databases, or use local cache files.\nUsing local cache files is the fastest and most efficient way to run the VEP");
+    println!("Cache files will be stored in {}", o.cache_dir.display());
+    if !ask("Do you want to install any cache files (y/n)? ").to_ascii_lowercase().starts_with('y') {
+        println!("Skipping cache installation");
+        return Ok(());
+    }
+    println!(" - getting list of available cache files");
+    let (base, release) = match &o.cache_url {
+        Some(u) => (u.trim_end_matches('/').to_string(), o.release),
+        None => {
+            let r = match o.release {
+                Some(r) => r,
+                None => ensdb::latest_release(&o.sites.ens)?,
+            };
+            (cache_base(&o.sites, &o.division, r), Some(r))
+        }
+    };
+    let mut files: Vec<String> = ensdb::listing(&base)?.into_iter().filter(|n| n.ends_with(".tar.gz")).collect();
+    files.sort_by(|a, b| a.contains("homo_sapiens").cmp(&b.contains("homo_sapiens")).then(a.cmp(b)));
+    files.dedup();
+    if files.is_empty() {
+        return Err(format!("no cache files at {base}"));
+    }
+    for (i, f) in files.iter().enumerate() {
+        println!("{} : {f}", i + 1);
+    }
+    let pick = ask("\nThe following species/files are available; which do you want (specify multiple separated by spaces or 0 for all): ");
+    let mut chosen: Vec<&String> = Vec::new();
+    for t in pick.split_whitespace() {
+        let n: usize = t.parse().map_err(|_| format!("ERROR: {t} is not a number"))?;
+        if n == 0 {
+            chosen = files.iter().collect();
+            break;
+        }
+        chosen.push(files.get(n - 1).ok_or_else(|| format!("ERROR: no file numbered {n}"))?);
+    }
+    let fasta = ask("\nThe FASTA file should be installed if you wish to use --hgvs and --check_ref.\nDo you want to install FASTA files for these caches (y/n)? ").to_ascii_lowercase().starts_with('y');
+    for f in chosen {
+        // {species}[_refseq|_merged]_vep_{version}_{assembly}.tar.gz
+        let Some((sp, rest)) = f.split_once("_vep_") else { continue };
+        let asm = rest.trim_end_matches(".tar.gz").split_once('_').map(|x| x.1.to_string());
+        let run_o = Opts { species: vec![sp.to_string()], assembly: asm, cache_url: Some(base.clone()), release, cache: true, fasta, ..o.clone_opts() };
+        run(&run_o)?;
+    }
+    println!("\nAll done");
+    Ok(())
+}
+
+pub fn cli(args: &[String]) -> Result<(), String> {
+    let opts = parse_opts(args)?;
     if opts.contains_key("help") {
         print!("{USAGE}");
         return Ok(());
     }
     let auto = opts.get("auto").cloned().unwrap_or_default().to_ascii_lowercase();
-    let cache = opts.contains_key("cache") || auto.contains('c') || auto.contains('a');
-    let fasta = opts.contains_key("fasta") || auto.contains('f') || auto.contains('a');
+    if opts.contains_key("auto") && (auto.is_empty() || !auto.chars().all(|c| "alcfp".contains(c))) {
+        return Err("ERROR: Failed to parse AUTO string - must contain any of a (API), l (FAIDX/htslib), c (cache), f (FASTA), p (plugins)".into());
+    }
+    let quiet = opts.contains_key("quiet");
+    if auto.contains('a') || auto.contains('l') {
+        say(quiet, "vep-rs has no Perl API, BioPerl or htslib to install: skipping those steps");
+    }
+    let cache = opts.contains_key("cache") || auto.contains('c');
+    let fasta = opts.contains_key("fasta") || auto.contains('f');
     let cache_dir = opts
         .get("dir_cache")
-        .or(opts.get("dir"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".vep"));
     let sites = Sites {
         ens: opts.get("url").map(|u| u.trim_end_matches('/').to_string()).unwrap_or_else(|| ensdb::DEFAULT_FTP.into()),
         eg: opts.get("eg_url").map(|u| u.trim_end_matches('/').to_string()).unwrap_or_else(|| ensdb::DEFAULT_EG_FTP.into()),
     };
-    let quiet = opts.contains_key("quiet");
     if opts.contains_key("status") {
         return status(&cache_dir, opts.contains_key("check"));
+    }
+    if auto.contains('p') || (opts.contains_key("plugins") && !opts.contains_key("no_plugins")) {
+        let list = opts.get("plugins").ok_or("ERROR: No plugins specified")?;
+        plugins_step(list, quiet)?;
+    }
+    if auto.contains(['c', 'f']) && !opts.contains_key("species") {
+        return Err("ERROR: No species specified".into());
     }
     let species: Vec<String> = opts
         .get("species")
@@ -687,7 +888,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
         Some(v) => Some(v.parse::<u32>().map_err(|_| format!("--cache_version {v}: not a release number"))?),
         None => None,
     };
-    let o = Opts {
+    let mut o = Opts {
         cache_dir,
         sites,
         division: opts.get("division").cloned().unwrap_or_else(|| "vertebrates".into()),
@@ -704,13 +905,41 @@ pub fn cli(args: &[String]) -> Result<(), String> {
         cache,
         fasta,
         quiet,
+        cache_url: opts.get("cache_url").cloned(),
+        fasta_url: opts.get("fasta_url").cloned(),
+        convert: opts.contains_key("convert"),
     };
     if opts.contains_key("update") {
         return update(&o, opts.contains_key("remove_old"));
     }
     if !cache && !fasta {
+        if opts.contains_key("auto") || opts.contains_key("plugins") {
+            return Ok(());
+        }
+        use std::io::IsTerminal;
+        if std::io::stdin().is_terminal() {
+            return interactive(&mut o);
+        }
         print!("{USAGE}");
         return Err("nothing to install: give --cache and/or --fasta (or --AUTO cf)".into());
+    }
+    // --SPECIES all: every cache in the listing
+    if o.species.iter().any(|s| s == "all") && cache {
+        let base = match &o.cache_url {
+            Some(u) => u.trim_end_matches('/').to_string(),
+            None => cache_base(&o.sites, &o.division, match o.release {
+                Some(r) => r,
+                None => ensdb::latest_release(&o.sites.ens)?,
+            }),
+        };
+        let mut sp: Vec<String> = ensdb::listing(&base)?
+            .into_iter()
+            .filter(|n| n.ends_with(".tar.gz"))
+            .filter_map(|n| n.split_once("_vep_").map(|x| x.0.to_string()))
+            .collect();
+        sp.sort();
+        sp.dedup();
+        o.species = sp;
     }
     run(&o)
 }

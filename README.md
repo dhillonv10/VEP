@@ -46,9 +46,15 @@ vep-rs install --cache --fasta --species homo_sapiens --assembly GRCh38
 vep-rs -i input.vcf -o out.vcf --vcf --cache --offline --fasta ~/.vep/homo_sapiens/115_GRCh38/*.fa.gz --everything
 ```
 
-`vep-rs install` supports INSTALL.pl's options (`--AUTO cf`, `--CACHEDIR`,
-`--refseq`, `--merged`, `--division fungi`, ...). It verifies checksums,
-and `vep-rs install --status` / `--update` keep installed caches current.
+`vep-rs install` takes INSTALL.pl's options (`--AUTO cf`, `--SPECIES`,
+`--ASSEMBLY`, `--CACHEDIR`, `--CACHE_VERSION`, `--CACHEURL`, `--FASTAURL`,
+`--CONVERT`, `VEP_*` environment variables, species such as
+`homo_sapiens_refseq` or `all`) and, run in a terminal with no options,
+asks which caches to install as INSTALL.pl does. There is no API, BioPerl
+or htslib step, and `--PLUGINS` only checks the names, since the plugins
+are built in. Downloads are verified against Ensembl's checksums, the
+source may be a local mirror (`--url /path/to/mirror`), and
+`vep-rs install --status` / `--update` keep installed caches current.
 
 **GFF3/GTF + FASTA:**
 
@@ -204,6 +210,11 @@ python3 scripts/matrix_compare.py .       # one line per configuration: OK or DI
 python3 scripts/recoder_compare.py /path/to/vep/env/bin target/release/variant_recoder
 python3 scripts/haplo_compare.py /path/to/vep/env/bin target/release/haplo
 ```
+
+`scripts/install_test.sh target/release/vep-rs` tests the installer
+against a local mirror of the Ensembl FTP layout
+(`scripts/make_mirror_testdata.sh`): INSTALL.pl's options, `--status` and
+`--update`, a damaged download, and annotation with the installed cache.
 
 `tests/recoder.txt` and `tests/haplo.txt` hold the variant_recoder and
 haplo configurations; their compare scripts run Perl and vep-rs and

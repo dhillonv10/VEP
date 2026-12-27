@@ -51,7 +51,12 @@ fn main() {
     }
     if args[0] == "install" {
         if let Err(e) = vep_rs::install::cli(&args[1..]) {
-            eprintln!("ERROR: {}", e.trim_end());
+            let e = e.trim_end();
+            if e.starts_with("ERROR") || e.contains("\nERROR") {
+                eprintln!("{e}");
+            } else {
+                eprintln!("ERROR: {e}");
+            }
             std::process::exit(2);
         }
         return;

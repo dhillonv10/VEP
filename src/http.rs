@@ -85,9 +85,45 @@ fn native_tls_config() -> Result<rustls::ClientConfig, String> {
         .with_no_client_auth())
 }
 
+/// A local path given where a URL is expected: `file://PATH`, or any
+/// location without a scheme (a mirror of the Ensembl FTP site on disk,
+/// as INSTALL.pl's --CACHEURL accepts).
+pub fn local_path(url: &str) -> Option<std::path::PathBuf> {
+    if let Some(p) = url.strip_prefix("file://") {
+        return Some(p.into());
+    }
+    if url.contains("://") {
+        return None;
+    }
+    Some(url.into())
+}
+
+/// A local file as a response (200, or 404 when missing); a directory as
+/// an HTML index with one href per entry, as a web server lists it.
+fn get_local(p: &std::path::Path) -> Response {
+    if p.is_dir() {
+        let mut names: Vec<String> = std::fs::read_dir(p)
+            .map(|d| d.flatten().map(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if e.path().is_dir() { format!("{n}/") } else { n }
+            }).collect())
+            .unwrap_or_default();
+        names.sort();
+        let body: String = names.iter().map(|n| format!("<a href=\"{n}\">{n}</a>\n")).collect();
+        return Response { status: 200, body: body.into_bytes() };
+    }
+    match std::fs::read(p) {
+        Ok(b) => Response { status: 200, body: b },
+        Err(_) => Response { status: 404, body: Vec::new() },
+    }
+}
+
 /// GET a URL. A response with an HTTP error status is returned as such
 /// (status and body); only transport failures are errors.
 pub fn get(url: &str, r: &Request) -> Result<Response, String> {
+    if let Some(p) = local_path(url) {
+        return Ok(get_local(&p));
+    }
     let mut req = agent(url).get(url);
     if let Some(ua) = r.user_agent {
         req = req.set("User-Agent", ua);
@@ -131,6 +167,9 @@ pub fn post(url: &str, body: &str, content_type: &str, headers: &[(&str, &str)])
 
 /// GET a URL and stream its body. Non-2xx statuses are errors.
 pub fn get_reader(url: &str) -> Result<Box<dyn Read + Send + Sync>, String> {
+    if let Some(p) = local_path(url) {
+        return std::fs::File::open(&p).map(|f| Box::new(f) as Box<dyn Read + Send + Sync>).map_err(|e| format!("{}: {e}", p.display()));
+    }
     match agent(url).get(url).call() {
         Ok(r) => Ok(Box::new(r.into_reader())),
         Err(ureq::Error::Status(c, _)) => Err(format!("HTTP {c} for {url}")),

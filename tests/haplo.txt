@@ -10,7 +10,7 @@ hp_y_I            | yeast_I       | --cache --offline --dir_cache yeast --specie
 hp_y_II           | yeast_II      | --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae --fasta yeast/genome.fa
 hp_y_II_json      | yeast_II      | --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae --fasta yeast/genome.fa --json
 hp_y_dont_export  | yeast_small   | --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae --json --dont_export seq,aligned_sequences,samples
-hp_y_tfilter      | yeast_II      | --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae --transcript_filter "stable_id match YBR"
+hp_y_tfilter      | yeast_II      | --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae --transcript_filter "stable_id match YBL0[0-4]"
 hp_y_db           | yeast_small   | --database --host 127.0.0.1 --port 3306 --user ens --species saccharomyces_cerevisiae
 hp_y_db_json      | yeast_small   | --database --host 127.0.0.1 --port 3306 --user ens --species saccharomyces_cerevisiae --json
 hp_y_freqs        | yeast_small   | --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae --haplotype_frequencies haplo/freqs.txt

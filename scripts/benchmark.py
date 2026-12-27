@@ -3,6 +3,7 @@
 the two outputs agree.
 
 usage: benchmark.py VEP_ENV_BIN VEP_RS_BIN [--only ID,ID] [--skip-perl]
+(filter_vep, variant_recoder and haplo are taken from VEP_RS_BIN's directory)
                     [--out benchmarks.json]
 
 Each scenario runs once per tool in testdata/, wall time and peak memory
@@ -38,6 +39,17 @@ SCENARIOS = [
      "synthetic21.vcf", "--cache --offline --dir_cache hcache --fasta chr21.fa --hgvs --check_existing --tab", "", ""),
     ("db_yeast", "--database (local MySQL, yeast), 444 variants, --check_existing --hgvs",
      "yeast/ld_input.vcf", f"--database {DB} --species saccharomyces_cerevisiae --check_existing --hgvs --vcf", "", ""),
+]
+
+# The other programs of the VEP package: id, description, program,
+# arguments (input included), output given as -o (or captured from stdout)
+TOOLS = [
+    ("filter_vep", "filter_vep on the 52,000-variant --everything VCF",
+     "filter_vep", "-i bench/cache_clinvar.rs.out --filter \"IMPACT is HIGH or (SIFT match deleterious and gnomADe_AF < 0.01)\" --force_overwrite", "-o"),
+    ("variant_recoder", "variant_recoder, 1,000 yeast VCF records, all fields (local MySQL)",
+     "variant_recoder", f"-i yeast/db1k.vcf --vcf_string {DB} --species saccharomyces_cerevisiae", None),
+    ("haplo_yeast", "haplo, SGRP chr I (982 records, 39 strains), cache + FASTA",
+     "haplo", "-i haplo/yeast_I.perl.vcf --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae --fasta yeast/genome.fa --force", "-o"),
 ]
 
 
@@ -101,6 +113,27 @@ def main():
                    f"--no_stats --force_overwrite -o {po}")
             r["vep_s"], r["vep_mib"], r["vep_rc"] = run(cmd, os.path.join(T, po))
         cmd = f"VEP_RS_NO_UPDATE_CHECK=1 {shlex.quote(a.vep_rs)} -i {inp} {args} {rs_args} --no_stats --force_overwrite -o {ro}"
+        r["rs_s"], r["rs_mib"], r["rs_rc"] = run(cmd, os.path.join(T, ro))
+        r["agreement_pct"] = agreement(os.path.join(T, po), os.path.join(T, ro))
+        print(json.dumps(r), flush=True)
+        results.append(r)
+    share = os.path.join(E, "..", "share", "ensembl-vep-115.2-1")
+    rs_dir = os.path.dirname(os.path.abspath(a.vep_rs))
+    for sid, desc, prog, args, out_opt in TOOLS:
+        if only and sid not in only:
+            if sid in prev:
+                results.append(prev[sid])
+            continue
+        r = {"id": sid, "description": desc}
+        po, ro = f"bench/{sid}.vep.out", f"bench/{sid}.rs.out"
+        def tail(o):
+            return f"{out_opt} {o}" if out_opt else f"> {o}"
+        if a.skip_perl and sid in prev:
+            r.update({k: prev[sid][k] for k in ("vep_s", "vep_mib", "vep_rc") if k in prev[sid]})
+        else:
+            cmd = f"PERL_HASH_SEED=0 PATH={E}:$PATH {E}/perl {share}/{prog} {args} {tail(po)}"
+            r["vep_s"], r["vep_mib"], r["vep_rc"] = run(cmd, os.path.join(T, po))
+        cmd = f"VEP_RS_NO_UPDATE_CHECK=1 {shlex.quote(os.path.join(rs_dir, prog))} {args} {tail(ro)}"
         r["rs_s"], r["rs_mib"], r["rs_rc"] = run(cmd, os.path.join(T, ro))
         r["agreement_pct"] = agreement(os.path.join(T, po), os.path.join(T, ro))
         print(json.dumps(r), flush=True)

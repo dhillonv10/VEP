@@ -292,6 +292,11 @@ pub fn params_to_hash(params: &[String]) -> Result<std::collections::HashMap<Str
 
 type Ctor = fn(&Config, Vec<String>) -> Result<Box<dyn Plugin>, String>;
 
+/// The names of the built-in plugins.
+pub fn names() -> Vec<&'static str> {
+    registry().into_iter().map(|(n, _)| n).collect()
+}
+
 fn registry() -> Vec<(&'static str, Ctor)> {
     let mut r = simple::registry();
     r.extend(scores::registry());
