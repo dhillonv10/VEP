@@ -1,4 +1,5 @@
-//! Developer tool: print the structure of a VEP cache file (Storable).
+//! Developer tool: print the structure of a VEP cache file (Storable or
+//! Sereal); with --sereal OUT, re-encode it as Sereal instead.
 //! Usage: vep_cache_dump FILE.gz [depth] [transcript_index]
 use std::io::Read;
 
@@ -15,7 +16,16 @@ fn main() {
     } else {
         raw
     };
-    let s = vep_rs::storable::parse(&data).unwrap_or_else(|e| panic!("{e}"));
+    let s = if data.starts_with(b"=\xF3rl") || data.starts_with(b"=srl") {
+        vep_rs::sereal::parse(&data)
+    } else {
+        vep_rs::storable::parse(&data)
+    }
+    .unwrap_or_else(|e| panic!("{e}"));
+    if a.get(2).map(String::as_str) == Some("--sereal") {
+        std::fs::write(&a[3], vep_rs::sereal::encode(&s)).expect("write");
+        return;
+    }
     let mut out = String::new();
     let mut root = s.root;
     if let Some(i) = a.get(3).and_then(|x| x.parse::<usize>().ok()) {

@@ -627,3 +627,11 @@ pl_draw_sv        | plugins/draw/sv.vcf | --no_stats --plugin Draw,RUNDIR/img,70
 cu_ftp_vcf         | mixed21.vcf | --no_stats --custom file=ftp://127.0.0.1:18767/custom/synth.vcf.gz,short_name=SYN,format=vcf,type=exact,fields=AF%DP%FLAG
 cu_ftp_bw          | mixed21.vcf | --no_stats --custom file=ftp://127.0.0.1:18767/custom/score.bw,short_name=BW,format=bigwig,type=overlap,summary_stats=mean%max
 cu_ftp_missing     | mixed21.vcf | --no_stats --custom file=ftp://127.0.0.1:18767/custom/nothere.vcf.gz,short_name=NO,format=vcf
+# caches converted by vep_convert_cache --sereal (scripts/make_convert_testdata.sh)
+ser_y_default      | yeast/yeast_syn.vcf | --no_stats | yser
+ser_y_everything   | yeast/yeast_syn.vcf | --no_stats --everything --check_existing | yser
+ser_y_json         | yeast/yeast_syn.vcf | --no_stats --json --everything | yser
+ser_h_everything   | clinvar21.vcf | --no_stats --everything | hser
+ser_h_freq         | clinvar21.vcf | --no_stats --check_existing --af --max_af --af_1kg --af_gnomade --af_gnomadg --pubmed --var_synonyms --clin_sig_allele 1 | hser
+ser_h_cell_type    | mixed21.vcf | --no_stats --regulatory --cell_type 'lung,K562_(f,_53_y),BJ_(m),HeLa-S3_(f,_31_y)' | hser
+ser_h_sv           | sv21.vcf | --no_stats --everything | hser

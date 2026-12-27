@@ -27,6 +27,14 @@ base_args() {
     ydbl)
       if [ "$2" = rs ]; then echo "--database --dir ydb --species saccharomyces_cerevisiae"
       else base_args ydb truth; fi ;;
+    # caches converted by vep_convert_cache --sereal (make_convert_testdata.sh):
+    # each side reads the copy its own converter wrote
+    yser)
+      if [ "$2" = rs ]; then echo "--cache --offline --dir_cache convert/yrs --species saccharomyces_cerevisiae --fasta yeast/genome.fa"
+      else echo "--cache --offline --dir_cache convert/yperl --species saccharomyces_cerevisiae --fasta yeast/genome.fa"; fi ;;
+    hser)
+      if [ "$2" = rs ]; then echo "--cache --offline --dir_cache convert/hrs --fasta chr21.fa"
+      else echo "--cache --offline --dir_cache convert/hperl --fasta chr21.fa"; fi ;;
     *) echo "unknown matrix base $1" >&2; return 1 ;;
   esac
 }

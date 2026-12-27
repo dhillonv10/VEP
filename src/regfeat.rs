@@ -3,9 +3,7 @@
 //! consequences (RegulatoryFeatureVariationAllele).
 
 use crate::effects::Csq;
-use crate::storable::{self, Id, Store};
-use flate2::read::MultiGzDecoder;
-use std::io::Read;
+use crate::storable::{Id, Store};
 use std::path::Path;
 
 #[derive(Clone, Debug)]
@@ -260,12 +258,7 @@ fn opt_str(st: &Store, id: Id, key: &str) -> Option<String> {
 /// Features of one `_reg` file (deserialized_obj_to_features): per
 /// chromosome, types in reverse sorted order.
 pub fn load_reg_file(p: &Path) -> Result<Vec<RegFeature>, String> {
-    let Ok(f) = std::fs::File::open(p) else { return Ok(vec![]) };
-    let mut buf = Vec::new();
-    MultiGzDecoder::new(std::io::BufReader::new(f))
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("ERROR: Could not read cache file {}: {e}", p.display()))?;
-    let st = storable::parse(&buf).map_err(|e| format!("ERROR: Could not parse cache file {}: {e}", p.display()))?;
+    let Some(st) = crate::cache::load_serialized(p)? else { return Ok(vec![]) };
     let mut out = Vec::new();
     let Some(h) = st.hash(st.root) else { return Ok(out) };
     for (_, v) in h {

@@ -40,7 +40,7 @@ shift_genomic=i shift_length uploaded_allele database cache:s cache_version=i sh
 full_cache_dir=s dir_plugins=s offline fasta|fa=s fasta_dir=s no_fasta sereal synonyms=s bam=s use_transcript_ref \
 use_given_ref custom=s@ tmpdir=s gff=s gtf=s bigwig=s phyloP=s@ phastCons=s@ ucsc_assembly=s ucsc_data_root=s \
 custom_multi_allelic plugin=s@ safe debug \
-gff_vep_compat vep_compat threads=i version no_update_check";
+gff_vep_compat vep_compat threads=i version no_update_check is_vr vcf_string";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
@@ -817,6 +817,10 @@ impl Config {
                     continue;
                 }
                 for i in *inc {
+                    // variant_recoder fetches synonyms from the database
+                    if *flag == "database" && *i == "var_synonyms" && self.on("is_vr") {
+                        continue;
+                    }
                     if self.on(i) {
                         return Err(format!("Can't use --{flag} and --{i} together"));
                     }

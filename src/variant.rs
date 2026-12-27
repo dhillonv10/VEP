@@ -53,6 +53,9 @@ pub struct Vf {
     /// Raw input fields of the line this variant came from.
     pub line: Option<Vec<String>>,
     pub line_number: usize,
+    /// variant_recoder --var_synonyms: the input variant's synonyms
+    /// ("Source: a,b"), when it has a variation record
+    pub vr_synonyms: Option<Vec<String>>,
     pub non_variant: bool,
     // --individual
     pub individual: Option<String>,

@@ -82,6 +82,15 @@ pub struct OutCfg {
     pub minimal: bool,
     pub ambiguity: bool,
     pub hgvsg: bool,
+    /// --hgvsg_use_accession: chromosome -> the reference name HGVSg uses
+    /// (its RefSeq_genomic / NC_ synonym); others use the chromosome name
+    pub hgvsg_ref: HashMap<String, String>,
+    pub hgvsg_use_accession: bool,
+    /// variant_recoder's vcf_string (VariationFeature_to_output_hash)
+    pub vcf_string: bool,
+    /// variant_recoder (is_vr): var_synonyms is the input variant's own
+    /// synonym list
+    pub is_vr: bool,
     pub hgvsc: bool,
     pub hgvsp: bool,
     pub spdi: bool,
@@ -227,6 +236,10 @@ impl OutCfg {
             minimal: cfg.int("minimal") == Some(1),
             ambiguity: cfg.on("ambiguity"),
             hgvsg: cfg.on("hgvsg"),
+            hgvsg_ref: HashMap::new(),
+            hgvsg_use_accession: cfg.on("hgvsg_use_accession"),
+            vcf_string: cfg.on("vcf_string"),
+            is_vr: cfg.on("is_vr"),
             hgvsc: cfg.on("hgvsc"),
             hgvsp: cfg.on("hgvsp"),
             spdi: cfg.on("spdi"),
@@ -1338,7 +1351,7 @@ pub fn vfoa_hash(
     }
     if oc.hgvsg {
         let m = extra.hgvsg.get_or_insert_with(|| match ctx {
-            Some(c) => genomic::hgvs_genomic(vf, c.seq, &vf.chr, oc.shift_hgvs),
+            Some(c) => genomic::hgvs_genomic(vf, c.seq, oc.hgvsg_ref.get(&vf.chr).unwrap_or(&vf.chr), oc.shift_hgvs),
             None => HashMap::new(),
         });
         let all: Vec<&str> = vf.allele_string.split('/').collect();

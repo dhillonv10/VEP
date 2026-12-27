@@ -734,6 +734,30 @@ impl DbMode {
         self.core.region_by_id(id).map(|r| r.name.clone()).or_else(|| self.var_sr_names.get(&id).cloned())
     }
 
+    /// Variation::get_all_synonyms('', 1) of the variant named `name`:
+    /// "Source: syn1,syn2" per source, in Perl hash order.
+    pub fn variation_synonyms(&self, name: &str) -> Result<Vec<String>, String> {
+        let Some(v) = self.var.clone() else { return Ok(vec![]) };
+        let mut vid = v.query("SELECT variation_id FROM variation WHERE name = ?", &[Val::Text(name.into())])?.first().and_then(|r| r[0].int());
+        if vid.is_none() {
+            vid = v
+                .query("SELECT variation_id FROM variation_synonym WHERE name = ? LIMIT 1", &[Val::Text(name.into())])?
+                .first()
+                .and_then(|r| r[0].int());
+        }
+        let Some(vid) = vid else { return Ok(vec![]) };
+        let rows = v.query(
+            "SELECT s.name, vs.name FROM variation_synonym vs JOIN source s ON s.source_id = vs.source_id WHERE vs.variation_id = ? ORDER BY vs.variation_synonym_id",
+            &[Val::Int(vid)],
+        )?;
+        let mut by_source: crate::perlhash::PHash<crate::perlhash::PHash<()>> = crate::perlhash::PHash::new();
+        for r in rows {
+            let (Some(src), Some(syn)) = (r[0].text(), r[1].text()) else { continue };
+            by_source.entry_or(&src, crate::perlhash::PHash::new).insert(&syn, ());
+        }
+        Ok(by_source.iter().map(|(src, syns)| format!("{src}: {}", syns.keys().join(","))).collect())
+    }
+
     /// VariationAdaptor::fetch_by_name (failed variants included), then
     /// get_all_VariationFeatures; StructuralVariationAdaptor otherwise.
     pub fn lookup_id(&self, id: &str) -> Result<IdLookup, String> {

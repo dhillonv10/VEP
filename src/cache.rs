@@ -127,6 +127,20 @@ impl CacheInfo {
     }
 }
 
+/// A cache file's values: Sereal (`.sereal`) or gzipped Storable; None
+/// when the file is missing.
+pub fn load_serialized(p: &Path) -> Result<Option<Store>, String> {
+    let Ok(raw) = std::fs::read(p) else { return Ok(None) };
+    let st = if raw.starts_with(b"=\xF3rl") || raw.starts_with(b"=srl") {
+        crate::sereal::parse(&raw)
+    } else {
+        let mut buf = Vec::new();
+        MultiGzDecoder::new(&raw[..]).read_to_end(&mut buf).map_err(|e| format!("ERROR: Could not read cache file {}: {e}", p.display()))?;
+        storable::parse(&buf)
+    };
+    st.map(Some).map_err(|e| format!("ERROR: Could not parse cache file {}: {e}", p.display()))
+}
+
 /// A resolved cache directory (CacheDir.pm).
 #[derive(Debug, Clone)]
 pub struct CacheDir {
@@ -333,10 +347,16 @@ impl CacheDir {
         p.exists().then_some(p)
     }
 
+    /// `.sereal` for caches `vep_convert_cache --sereal` converted
+    /// (BaseSerialized::file_suffix), else `.gz`.
+    fn suffix(&self) -> &'static str {
+        if self.info.get("serialiser_type").map(String::as_str) == Some("sereal") { "sereal" } else { "gz" }
+    }
+
     pub fn region_file(&self, chr: &str, region: i64) -> PathBuf {
         let s = region * self.region_size + 1;
         let e = (region + 1) * self.region_size;
-        self.dir.join(chr).join(format!("{s}-{e}.gz"))
+        self.dir.join(chr).join(format!("{s}-{e}.{}", self.suffix()))
     }
 
     /// The regulatory features file of a region (`{s}-{e}_reg.gz`).
@@ -352,7 +372,7 @@ impl CacheDir {
     pub fn reg_file(&self, chr: &str, region: i64) -> PathBuf {
         let s = region * self.region_size + 1;
         let e = (region + 1) * self.region_size;
-        self.dir.join(chr).join(format!("{s}-{e}_reg.gz"))
+        self.dir.join(chr).join(format!("{s}-{e}_reg.{}", self.suffix()))
     }
 
     /// Region indices `get_regions_from_coords` touches for [start, end].
@@ -370,12 +390,7 @@ impl CacheDir {
             return db.load_region(chr, region);
         }
         let p = self.region_file(chr, region);
-        let Ok(f) = std::fs::File::open(&p) else { return Ok(vec![]) };
-        let mut buf = Vec::new();
-        MultiGzDecoder::new(std::io::BufReader::new(f))
-            .read_to_end(&mut buf)
-            .map_err(|e| format!("ERROR: Could not read cache file {}: {e}", p.display()))?;
-        let st = storable::parse(&buf).map_err(|e| format!("ERROR: Could not parse cache file {}: {e}", p.display()))?;
+        let Some(st) = load_serialized(&p)? else { return Ok(vec![]) };
         let mut out = Vec::new();
         let Some(h) = st.hash(st.root) else { return Ok(out) };
         for (c, v) in h {

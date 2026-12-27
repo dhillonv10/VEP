@@ -231,7 +231,7 @@ pub fn ftp_get(url: &str, start: u64, len: Option<u64>) -> Result<Option<Vec<u8>
     let mut w = ctrl.try_clone().map_err(err)?;
     let mut r = BufReader::new(ctrl);
     // a reply: (code, text), multi-line replies read to their last line
-    let mut reply = |r: &mut BufReader<TcpStream>| -> Result<(u32, String), String> {
+    let reply = |r: &mut BufReader<TcpStream>| -> Result<(u32, String), String> {
         let mut line = String::new();
         r.read_line(&mut line).map_err(err)?;
         let code: u32 = line.get(..3).and_then(|c| c.parse().ok()).ok_or_else(|| format!("{url}: bad FTP reply '{}'", line.trim_end()))?;
@@ -250,7 +250,7 @@ pub fn ftp_get(url: &str, start: u64, len: Option<u64>) -> Result<Option<Vec<u8>
         }
         Ok((code, text))
     };
-    let mut cmd = |r: &mut BufReader<TcpStream>, w: &mut TcpStream, c: &str| -> Result<(u32, String), String> {
+    let cmd = |r: &mut BufReader<TcpStream>, w: &mut TcpStream, c: &str| -> Result<(u32, String), String> {
         w.write_all(format!("{c}\r\n").as_bytes()).map_err(err)?;
         reply(r)
     };
