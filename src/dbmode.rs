@@ -1155,3 +1155,94 @@ impl DbMode {
         Ok(out)
     }
 }
+
+/// A variation feature as the variation API returns it.
+#[derive(Clone, Debug)]
+pub struct DbVf {
+    pub name: String,
+    pub chr: String,
+    pub start: i64,
+    pub end: i64,
+    pub strand: i64,
+    pub allele_string: String,
+}
+
+impl DbMode {
+    fn display_clause(&self, alias: &str) -> String {
+        if self.include_failed.load(std::sync::atomic::Ordering::Relaxed) {
+            String::new()
+        } else {
+            format!(" AND {alias}.display = 1")
+        }
+    }
+
+    fn db_vfs(&self, rows: Vec<crate::sql::Row>) -> Vec<DbVf> {
+        rows.iter()
+            .filter_map(|r| {
+                Some(DbVf {
+                    name: r[0].text().unwrap_or_default(),
+                    chr: self.sr_name(i(&r[1]))?,
+                    start: i(&r[2]),
+                    end: i(&r[3]),
+                    strand: i(&r[4]),
+                    allele_string: r[5].text().unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+
+    /// VariationAdaptor::fetch_by_name (by name, synonym or ss ID; failed
+    /// variants only with include_failed), then
+    /// VariationFeatureAdaptor::fetch_all_by_Variation. None when no
+    /// variant has the name.
+    pub fn variation_features_by_name(&self, name: &str) -> Result<Option<Vec<DbVf>>, String> {
+        let Some(v) = self.var.clone() else { return Ok(None) };
+        let disp = self.display_clause("v");
+        let one = |sql: &str, p: Val| -> Result<Option<i64>, String> { Ok(v.query(sql, &[p])?.first().and_then(|r| r[0].int())) };
+        let mut vid = one(&format!("SELECT v.variation_id FROM variation v WHERE v.name = ?{disp}"), Val::Text(name.into()))?;
+        if vid.is_none() {
+            if let Some(id) = one("SELECT vs.variation_id FROM variation_synonym vs JOIN source s ON s.source_id = vs.source_id WHERE vs.name = ? LIMIT 1", Val::Text(name.into()))? {
+                vid = one(&format!("SELECT v.variation_id FROM variation v WHERE v.variation_id = ?{disp}"), Val::Int(id))?;
+            }
+        }
+        if vid.is_none() {
+            if let Some(ss) = name.strip_prefix("ss").filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())) {
+                if let Some(id) = one("SELECT variation_id FROM allele WHERE subsnp_id = ? LIMIT 1", Val::Int(ss.parse().unwrap_or(0))).unwrap_or(None) {
+                    vid = one(&format!("SELECT v.variation_id FROM variation v WHERE v.variation_id = ?{disp}"), Val::Int(id))?;
+                }
+            }
+        }
+        let Some(vid) = vid else { return Ok(None) };
+        let rows = v.query(
+            &format!(
+                "SELECT vf.variation_name, vf.seq_region_id, vf.seq_region_start, vf.seq_region_end, vf.seq_region_strand, vf.allele_string \
+                 FROM variation_feature vf JOIN source s ON vf.source_id = s.source_id WHERE vf.variation_id = ?{}{}",
+                self.display_clause("vf"),
+                v.natural_order("vf")
+            ),
+            &[Val::Int(vid)],
+        )?;
+        Ok(Some(self.db_vfs(rows)))
+    }
+
+    /// VariationFeatureAdaptor::fetch_all_by_Slice: the germline variants
+    /// overlapping a region.
+    pub fn vfs_in_slice(&self, chr: &str, start: i64, end: i64) -> Result<Vec<DbVf>, String> {
+        let (Some(v), Some(sr)) = (self.var.clone(), self.var_region_id(chr)) else { return Ok(vec![]) };
+        let rows = v.query(
+            &format!(
+                "SELECT vf.variation_name, vf.seq_region_id, vf.seq_region_start, vf.seq_region_end, vf.seq_region_strand, vf.allele_string \
+                 FROM variation_feature vf WHERE vf.seq_region_id = ? AND vf.seq_region_start <= ? AND vf.seq_region_end >= ? AND vf.somatic = 0{}{}",
+                self.display_clause("vf"),
+                v.order_by("vf.seq_region_start, vf.variation_feature_id")
+            ),
+            &[Val::Int(sr), Val::Int(end), Val::Int(start)],
+        )?;
+        Ok(self.db_vfs(rows))
+    }
+
+    /// The species of the core database (its name before `_core_`).
+    pub fn species(&self) -> String {
+        self.core_name.split("_core_").next().unwrap_or("").to_string()
+    }
+}

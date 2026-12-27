@@ -845,6 +845,9 @@ impl Runner {
         for w in plugin_warns {
             warner.warn(&w);
         }
+        for (k, v) in &plugin_set.failed_config {
+            cfg.set(k, v);
+        }
         for p in &plugin_set.plugins {
             for (k, v) in p.config_set() {
                 cfg.set(k, &v);

@@ -78,3 +78,8 @@ Bio::EnsEMBL::Variation::DBSQL::DBAdaptor->new(-host => \$host, -port => \$port,
 Bio::EnsEMBL::Registry->add_alias('saccharomyces_cerevisiae', 'Human');
 1;
 REG
+
+# genotype VCF collections for the LD plugin configs (bgzip and tabix from
+# htslib; VEP_ENV_BIN names a directory holding them)
+B=${VEP_ENV_BIN:-$(dirname "$(command -v bgzip || echo /usr/bin/bgzip)")}
+python3 "$ROOT/scripts/make_ld_testdata.py" "$ROOT/testdata/ydb/ensembl_db/saccharomyces_cerevisiae_variation_115_4.sqlite" "$ROOT/testdata" "$B/bgzip" "$B/tabix"

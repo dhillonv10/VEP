@@ -466,7 +466,7 @@ struct RefSeqHgvs {
     cache: std::sync::Mutex<HashMap<String, std::sync::Arc<Vec<(String, Option<String>)>>>>,
 }
 
-fn registry_exception(species: &str, plugin: &str) -> String {
+pub fn registry_exception(species: &str, plugin: &str) -> String {
     eprintln!(
         "\n-------------------- WARNING ----------------------\nMSG: {species} is not a valid species name (check DB and API version)\nFILE: Bio/EnsEMBL/Registry.pm LINE: 1324\nCALLED BY: Bio/EnsEMBL/Registry.pm  LINE: 1099\nDate (localtime)    = {}\nEnsembl API version = {}\n---------------------------------------------------",
         crate::runner::localtime_string(),

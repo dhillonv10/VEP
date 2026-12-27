@@ -594,3 +594,16 @@ pl_samecodon_ids       | yeast/ids.txt | --no_stats --format id --plugin SameCod
 cu_remote_vcf      | mixed21.vcf | --no_stats --custom file=http://127.0.0.1:18766/custom/synth.vcf.gz,short_name=SYN,format=vcf,type=exact,fields=AF%DP%FLAG%RV%STR%FILTER
 cu_remote_bw       | mixed21.vcf | --no_stats --custom file=http://127.0.0.1:18766/custom/score.bw,short_name=BW,format=bigwig,type=overlap,summary_stats=min%max%mean%count%sum
 cu_remote_missing  | mixed21.vcf | --no_stats --custom file=http://127.0.0.1:18766/custom/nothere.vcf.gz,short_name=NO,format=vcf
+# LD (genotype VCF collections: scripts/make_ld_testdata.py)
+pl_ld_sgrp         | yeast/ld_input.vcf | --no_stats --plugin LD,SGRP | yreg
+pl_ld_cut          | yeast/ld_input.vcf | --no_stats --plugin LD,SGRP,0.5 | yreg
+pl_ld_vcf          | yeast/ld_input.vcf | --no_stats --vcf --plugin LD,SGRP,0.6 | yreg
+pl_ld_json         | yeast/ld_input.vcf | --no_stats --json --plugin LD,SGRP,0.6 | yreg
+pl_ld_dup          | yeast/ld_input.vcf | --no_stats --plugin 'LD,populations=SGRP&SGRP,0.70' | yreg
+pl_ld_two          | yeast/ld_input.vcf | --no_stats --plugin 'LD,populations=SGRP&CFGPOP,0.5' | yreg
+pl_ld_cfgpop       | yeast/ld_input.vcf | --no_stats --plugin LD,CFGPOP | yreg
+pl_ld_localpop     | yeast/ld_input.vcf | --no_stats --plugin LD,LOCALPOP | yreg
+pl_ld_default      | yeast/ld_input.vcf | --no_stats --plugin LD | yreg
+pl_ld_binary       | yeast/ld_input.vcf | --no_stats --plugin LD,SGRP,0.8,/nonexistent/ld_vcf | yreg
+pl_ld_offline      | yeast/ld_input.vcf | --no_stats --plugin LD,SGRP | yeast
+pl_ld_db           | yeast/ld_input.vcf | --no_stats --plugin LD,SGRP | ydb

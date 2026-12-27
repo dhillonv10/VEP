@@ -204,7 +204,7 @@ impl CustomSource {
                 if !remote && !path.exists() {
                     return Err(format!("ERROR: Could not open {}: No such file or directory", spec.file));
                 }
-                let mut t = match Tabix::open_any(&spec.file) {
+                let t = match Tabix::open_any(&spec.file) {
                     Ok(t) => t,
                     // Bio::DB::HTS::Tabix->new
                     Err(_) if remote => {

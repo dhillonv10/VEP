@@ -34,4 +34,5 @@ pub mod storable;
 pub mod tabix;
 pub mod transcript;
 pub mod variant;
+pub mod vcfcoll;
 pub mod vcf;

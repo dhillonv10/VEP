@@ -35,6 +35,7 @@ mod conservation;
 mod g2p;
 mod paralogues;
 mod rest;
+mod ld;
 pub mod tabixdata;
 
 /// Everything a plugin may look at for one VariationFeatureOverlapAllele.
@@ -250,6 +251,17 @@ pub struct PluginSet {
     /// LocalID was compiled (whether or not it was constructed): it
     /// redefines the ID input parser to read its SQLite file.
     pub localid: bool,
+    /// Config values set by constructors that then died (the settings
+    /// made before the die stay).
+    pub failed_config: Vec<(String, String)>,
+}
+
+static CTOR_CONFIG: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// `$self->{config}->{k} = v` in a constructor, kept even if the
+/// constructor dies afterwards.
+pub fn ctor_config_set(k: &str, v: &str) {
+    CTOR_CONFIG.lock().unwrap_or_else(|e| e.into_inner()).push((k.to_string(), v.to_string()));
 }
 
 impl std::fmt::Debug for PluginSet {
@@ -305,6 +317,7 @@ fn registry() -> Vec<(&'static str, Ctor)> {
     r.extend(g2p::registry());
     r.extend(paralogues::registry());
     r.extend(rest::registry());
+    r.extend(ld::registry());
     r
 }
 
@@ -332,9 +345,13 @@ impl PluginSet {
             if module == "LocalID" {
                 set.localid = true;
             }
-            match ctor(cfg, params) {
+            CTOR_CONFIG.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            let res = ctor(cfg, params);
+            let sets = std::mem::take(&mut *CTOR_CONFIG.lock().unwrap_or_else(|e| e.into_inner()));
+            match res {
                 Ok(p) => set.plugins.push(p),
                 Err(e) => {
+                    set.failed_config.extend(sets);
                     // a die without a newline gets Perl's " at FILE line N.\n"
                     let e = if e.ends_with('\n') { e } else { format!("{e}\n") };
                     let msg = format!("Failed to instantiate plugin {module}: {e}\n");
