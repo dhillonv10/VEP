@@ -607,3 +607,11 @@ pl_ld_default      | yeast/ld_input.vcf | --no_stats --plugin LD | yreg
 pl_ld_binary       | yeast/ld_input.vcf | --no_stats --plugin LD,SGRP,0.8,/nonexistent/ld_vcf | yreg
 pl_ld_offline      | yeast/ld_input.vcf | --no_stats --plugin LD,SGRP | yeast
 pl_ld_db           | yeast/ld_input.vcf | --no_stats --plugin LD,SGRP | ydb
+# GeneSplicer (scripts/make_genesplicer_testdata.sh)
+pl_genesplicer        | plugins/genesplicer/input.vcf | --no_stats --plugin GeneSplicer,binary=plugins/genesplicer/genesplicer,training=plugins/genesplicer/human
+pl_genesplicer_pos    | plugins/genesplicer/input.vcf | --no_stats --plugin GeneSplicer,plugins/genesplicer/genesplicer,plugins/genesplicer/human,context=150
+pl_genesplicer_ctx    | plugins/genesplicer/input.vcf | --no_stats --vcf --plugin GeneSplicer,binary=plugins/genesplicer/genesplicer,training=plugins/genesplicer/human,context=81
+pl_genesplicer_json   | plugins/genesplicer/input.vcf | --no_stats --json --plugin GeneSplicer,binary=plugins/genesplicer/genesplicer,training=plugins/genesplicer/human
+pl_genesplicer_notr   | plugins/genesplicer/input.vcf | --no_stats --plugin GeneSplicer,binary=plugins/genesplicer/genesplicer
+pl_genesplicer_badtr  | plugins/genesplicer/input.vcf | --no_stats --plugin GeneSplicer,binary=plugins/genesplicer/genesplicer,training=plugins/genesplicer/nope
+pl_genesplicer_broken | plugins/genesplicer/input.vcf | --no_stats --plugin GeneSplicer,binary=plugins/genesplicer/genesplicer,training=plugins/genesplicer/broken
