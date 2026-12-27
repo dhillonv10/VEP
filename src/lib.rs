@@ -14,6 +14,7 @@ pub mod constants;
 pub mod effects;
 pub mod fasta;
 pub mod filter;
+pub mod gd;
 pub mod genesplicer;
 pub mod genomic;
 pub mod hgvs;

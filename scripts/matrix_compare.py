@@ -107,6 +107,50 @@ def json_set_norm(o):
     return o
 
 
+def png_pixels(p):
+    """A PNG's size and RGB pixels (the encodings differ by library)."""
+    import struct, zlib
+    b = open(p, "rb").read()
+    i, idat, plte = 8, b"", None
+    while i < len(b):
+        n, kind = struct.unpack(">I4s", b[i:i + 8])
+        data = b[i + 8:i + 8 + n]
+        if kind == b"IHDR":
+            w, h, depth, ctype = struct.unpack(">IIBB", data[:10])
+        elif kind == b"PLTE":
+            plte = [tuple(data[j:j + 3]) for j in range(0, len(data), 3)]
+        elif kind == b"IDAT":
+            idat += data
+        i += 12 + n
+    raw = zlib.decompress(idat)
+    chans = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ctype]
+    bpp = max(1, chans * depth // 8)
+    stride = (w * chans * depth + 7) // 8
+    rows, prev, pos = [], bytearray(stride), 0
+    for _ in range(h):
+        f, line = raw[pos], bytearray(raw[pos + 1:pos + 1 + stride])
+        pos += 1 + stride
+        for x in range(stride):
+            a = line[x - bpp] if x >= bpp else 0
+            c = prev[x - bpp] if x >= bpp else 0
+            up = prev[x]
+            if f == 1: line[x] = (line[x] + a) & 255
+            elif f == 2: line[x] = (line[x] + up) & 255
+            elif f == 3: line[x] = (line[x] + (a + up) // 2) & 255
+            elif f == 4:
+                pa, pb, pc = abs(up - c), abs(a - c), abs(a + up - 2 * c)
+                pr = a if pa <= pb and pa <= pc else (up if pb <= pc else c)
+                line[x] = (line[x] + pr) & 255
+        prev = line
+        if ctype == 3:
+            per = 8 // depth
+            idx = [(line[x // per] >> (8 - depth * (x % per + 1))) & ((1 << depth) - 1) for x in range(w)]
+            rows.append(tuple(plte[k] for k in idx))
+        else:
+            rows.append(bytes(line))
+    return (w, h, rows)
+
+
 def rundir_diffs(name):
     """Files a plugin wrote to RUNDIR: the same names and contents (bgzipped
     files compared decompressed; indexes skipped). Subdirectories are
@@ -143,8 +187,11 @@ def rundir_diffs(name):
         out.extend(db.execute("SELECT type, name, tbl_name FROM sqlite_master WHERE type='index' ORDER BY name"))
         return out
     def content(p):
-        if open(p, "rb").read(16) == b"SQLite format 3\0":
+        head = open(p, "rb").read(16)
+        if head == b"SQLite format 3\0":
             return sqlite_dump(p)
+        if head[:8] == b"\x89PNG\r\n\x1a\n":
+            return png_pixels(p)
         b = gzip.open(p).read() if p.endswith(".gz") else open(p, "rb").read()
         return re.sub(rb"\b(truth|rs)/matrix/", b"RUN/", b)
     for f in set(tl) & set(rl):

@@ -37,6 +37,7 @@ mod paralogues;
 mod rest;
 mod ld;
 mod gsplice;
+mod draw;
 pub mod tabixdata;
 
 /// Everything a plugin may look at for one VariationFeatureOverlapAllele.
@@ -320,6 +321,7 @@ fn registry() -> Vec<(&'static str, Ctor)> {
     r.extend(rest::registry());
     r.extend(ld::registry());
     r.extend(gsplice::registry());
+    r.extend(draw::registry());
     r
 }
 
