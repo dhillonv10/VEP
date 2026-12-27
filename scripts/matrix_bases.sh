@@ -30,3 +30,15 @@ base_args() {
     *) echo "unknown matrix base $1" >&2; return 1 ;;
   esac
 }
+
+# Remote files (--custom and plugin data over HTTP): testdata served on
+# 127.0.0.1:18766 while the matrix runs
+if ! (exec 3<>/dev/tcp/127.0.0.1/18766) 2>/dev/null; then
+  python3 "$ROOT/scripts/range_server.py" 18766 . >/dev/null 2>&1 &
+  MATRIX_HTTP_PID=$!
+  disown $MATRIX_HTTP_PID
+  trap 'kill $MATRIX_HTTP_PID 2>/dev/null' EXIT
+  for _ in 1 2 3 4 5 6 7 8 9 10; do (exec 3<>/dev/tcp/127.0.0.1/18766) 2>/dev/null && break; sleep 0.2; done
+fi
+# genotype VCF collections of the LD plugin configs (scripts/make_ld_testdata.py)
+export ENSEMBL_VARIATION_VCF_CONFIG_FILE="$PWD/yeast/ld/vcf_config.json"

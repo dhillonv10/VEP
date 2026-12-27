@@ -36,13 +36,15 @@ pub fn check_file(file: &str) -> Result<(), String> {
 impl TabixFile {
     pub fn open(file: &str) -> Result<TabixFile, String> {
         check_file(file)?;
-        let t = Tabix::open(Path::new(file))?;
+        let mut t = Tabix::open_any(file)?;
         let valid = t.seqnames().to_vec();
         // tabix -h: the leading lines that start with the comment character
         // (lines skipped with -S are not printed)
         let (meta, _) = t.meta_skip();
         let mut header = Vec::new();
-        if let Ok(f) = std::fs::File::open(file) {
+        if crate::tabix::is_remote(file) {
+            header = t.header_lines().unwrap_or_default();
+        } else if let Ok(f) = std::fs::File::open(file) {
             let r = std::io::BufReader::new(flate2::read::MultiGzDecoder::new(f));
             for l in r.lines() {
                 let Ok(l) = l else { break };

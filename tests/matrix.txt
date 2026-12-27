@@ -590,3 +590,7 @@ pl_samecodon_local     | yeast/db1k.vcf | --no_stats --plugin SameCodon --check_
 pl_samecodon_online    | yeast/db1k.vcf | --no_stats --plugin SameCodon | yeast_online
 pl_samecodon_fixture   | yeast/fixture.vcf | --no_stats --plugin SameCodon --failed 1 | ydb
 pl_samecodon_ids       | yeast/ids.txt | --no_stats --format id --plugin SameCodon | ydb
+# remote files: testdata served over HTTP by the matrix scripts
+cu_remote_vcf      | mixed21.vcf | --no_stats --custom file=http://127.0.0.1:18766/custom/synth.vcf.gz,short_name=SYN,format=vcf,type=exact,fields=AF%DP%FLAG%RV%STR%FILTER
+cu_remote_bw       | mixed21.vcf | --no_stats --custom file=http://127.0.0.1:18766/custom/score.bw,short_name=BW,format=bigwig,type=overlap,summary_stats=min%max%mean%count%sum
+cu_remote_missing  | mixed21.vcf | --no_stats --custom file=http://127.0.0.1:18766/custom/nothere.vcf.gz,short_name=NO,format=vcf

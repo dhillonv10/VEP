@@ -2,7 +2,6 @@
 //! zlib-compressed data blocks. Interval queries follow kent's
 //! bigWigIntervalQuery, which clips intervals to the query range.
 
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -20,7 +19,7 @@ pub struct Interval {
 }
 
 pub struct BigWig {
-    f: File,
+    f: crate::tabix::SourceReader,
     swap: bool,
     uncompress_buf_size: u32,
     index_offset: u64,
@@ -47,7 +46,7 @@ pub struct SummaryElement {
     pub sum_data: f64,
 }
 
-fn rd<const N: usize>(f: &mut File) -> std::io::Result<[u8; N]> {
+fn rd<const N: usize>(f: &mut crate::tabix::SourceReader) -> std::io::Result<[u8; N]> {
     let mut b = [0u8; N];
     f.read_exact(&mut b)?;
     Ok(b)
@@ -55,7 +54,7 @@ fn rd<const N: usize>(f: &mut File) -> std::io::Result<[u8; N]> {
 
 impl BigWig {
     pub fn open(path: &Path) -> Result<BigWig, String> {
-        let mut f = File::open(path).map_err(|e| format!("ERROR: Failed to open {}: {e}", path.display()))?;
+        let mut f = crate::tabix::SourceReader::open(&path.display().to_string()).map_err(|e| format!("ERROR: Failed to open {}: {e}", path.display()))?;
         let err = |e: std::io::Error| format!("ERROR: Failed to open {}: {e}", path.display());
         let m = rd::<4>(&mut f).map_err(err)?;
         let swap = if u32::from_le_bytes(m) == BIGWIG_MAGIC {

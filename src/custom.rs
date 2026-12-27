@@ -200,12 +200,24 @@ impl CustomSource {
                 if !(spec.file.ends_with(".gz") || spec.file.ends_with(".bgz")) {
                     return Err("ERROR: Input file is not bgzipped, cannot use tabix\n".into());
                 }
-                if !path.exists() {
+                let remote = crate::tabix::is_remote(&spec.file);
+                if !remote && !path.exists() {
                     return Err(format!("ERROR: Could not open {}: No such file or directory", spec.file));
                 }
-                let t = Tabix::open(path)?;
+                let mut t = match Tabix::open_any(&spec.file) {
+                    Ok(t) => t,
+                    // Bio::DB::HTS::Tabix->new
+                    Err(_) if remote => {
+                        eprintln!("[E::hts_open_format] Failed to open file \"{}\" : No such file or directory", spec.file);
+                        eprintln!("[E::idx_find_and_load] Could not retrieve index file for '{}'", spec.file);
+                        return Err(format!("Couldn't find index for file {} at Bio/DB/HTS/Tabix.pm line 53.\n", spec.file));
+                    }
+                    Err(e) => return Err(e),
+                };
                 let valid = t.seqnames().to_vec();
-                let header = read_header(path);
+                // the INFO descriptions come from opening the file locally:
+                // none for a URL
+                let header = if remote { Vec::new() } else { read_header(path) };
                 if fmt == Fmt::Vcf {
                     is_clinvar = header.iter().any(|l| l == "##source=ClinVar");
                     let lf = spec.file.to_ascii_lowercase();

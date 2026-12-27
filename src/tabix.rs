@@ -67,12 +67,152 @@ fn parse_conf(b: &[u8], p: &mut usize) -> Result<(TbxConf, Vec<String>), String>
     Ok((TbxConf { preset, col_seq, col_beg, col_end, meta, skip }, names))
 }
 
+/// Where a bgzipped file's bytes come from: a local file, or a URL read
+/// with HTTP range requests (htslib's hfile_libcurl), in pages.
+pub enum Source {
+    Local(File),
+    Remote { url: String, pages: HashMap<u64, std::sync::Arc<Vec<u8>>>, order: std::collections::VecDeque<u64>, len: Option<u64> },
+}
+
+const PAGE: u64 = 1 << 18;
+
+pub fn is_remote(s: &str) -> bool {
+    let l = s.to_ascii_lowercase();
+    l.starts_with("http://") || l.starts_with("https://") || l.starts_with("ftp://")
+}
+
+/// GET a whole URL; None on 404.
+pub fn fetch_url(url: &str) -> Result<Option<Vec<u8>>, String> {
+    let r = crate::http::get(url, &crate::http::Request { timeout_secs: Some(120), ..Default::default() }).map_err(|e| format!("{url}: {e}"))?;
+    match r.status {
+        200..=299 => Ok(Some(r.body)),
+        404 | 403 | 410 => Ok(None),
+        s => Err(format!("{url}: HTTP {s}")),
+    }
+}
+
+impl Source {
+    pub fn open(path: &str) -> Result<Source, String> {
+        if is_remote(path) {
+            return Ok(Source::Remote { url: path.to_string(), pages: HashMap::new(), order: Default::default(), len: None });
+        }
+        Ok(Source::Local(File::open(path).map_err(|e| format!("{path}: {e}"))?))
+    }
+
+    fn page(&mut self, n: u64) -> Result<std::sync::Arc<Vec<u8>>, String> {
+        let Source::Remote { url, pages, order, len } = self else { unreachable!() };
+        if let Some(p) = pages.get(&n) {
+            return Ok(p.clone());
+        }
+        let (a, b) = (n * PAGE, n * PAGE + PAGE - 1);
+        if len.is_some_and(|l| a >= l) {
+            return Ok(Default::default());
+        }
+        let r = crate::http::get(url, &crate::http::Request { headers: vec![("Range", format!("bytes={a}-{b}"))], timeout_secs: Some(120), ..Default::default() })
+            .map_err(|e| format!("{url}: {e}"))?;
+        let body = match r.status {
+            206 => r.body,
+            // a server that ignores ranges sends it all
+            200 => {
+                *len = Some(r.body.len() as u64);
+                r.body.get(a as usize..(b as usize + 1).min(r.body.len())).unwrap_or(&[]).to_vec()
+            }
+            416 => Vec::new(),
+            s => return Err(format!("{url}: HTTP {s}")),
+        };
+        if (body.len() as u64) < PAGE {
+            *len = Some(a + body.len() as u64);
+        }
+        let p = std::sync::Arc::new(body);
+        if order.len() >= 64 {
+            if let Some(o) = order.pop_front() {
+                pages.remove(&o);
+            }
+        }
+        pages.insert(n, p.clone());
+        order.push_back(n);
+        Ok(p)
+    }
+
+    /// Up to buf.len() bytes at an offset (fewer only at the end).
+    pub fn read_at(&mut self, off: u64, buf: &mut [u8]) -> Result<usize, String> {
+        match self {
+            Source::Local(f) => {
+                f.seek(SeekFrom::Start(off)).map_err(|e| e.to_string())?;
+                let mut n = 0;
+                while n < buf.len() {
+                    match f.read(&mut buf[n..]) {
+                        Ok(0) => break,
+                        Ok(k) => n += k,
+                        Err(e) => return Err(e.to_string()),
+                    }
+                }
+                Ok(n)
+            }
+            Source::Remote { .. } => {
+                let mut n = 0;
+                while n < buf.len() {
+                    let o = off + n as u64;
+                    let p = self.page(o / PAGE)?;
+                    let i = (o % PAGE) as usize;
+                    if i >= p.len() {
+                        break;
+                    }
+                    let k = (p.len() - i).min(buf.len() - n);
+                    buf[n..n + k].copy_from_slice(&p[i..i + k]);
+                    n += k;
+                }
+                Ok(n)
+            }
+        }
+    }
+}
+
+/// Read + Seek over a Source (bigWig files, local or remote).
+pub struct SourceReader {
+    src: Source,
+    pos: u64,
+}
+
+impl SourceReader {
+    pub fn open(path: &str) -> Result<SourceReader, String> {
+        Ok(SourceReader { src: Source::open(path)?, pos: 0 })
+    }
+}
+
+impl Read for SourceReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.src.read_at(self.pos, buf).map_err(std::io::Error::other)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for SourceReader {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.pos = match to {
+            SeekFrom::Start(p) => p,
+            SeekFrom::Current(d) => (self.pos as i64 + d).max(0) as u64,
+            SeekFrom::End(d) => match &mut self.src {
+                Source::Local(f) => (f.metadata()?.len() as i64 + d).max(0) as u64,
+                Source::Remote { .. } => return Err(std::io::Error::other("seek from the end of a remote file")),
+            },
+        };
+        Ok(self.pos)
+    }
+}
+
 impl Index {
     pub fn read(path: &Path) -> Result<Index, String> {
+        let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::from_bytes(&data, &path.display().to_string())
+    }
+
+    /// An index from its (gzipped) bytes.
+    pub fn from_bytes(data: &[u8], what: &str) -> Result<Index, String> {
+        let path = what;
         let mut raw = Vec::new();
-        flate2::read::MultiGzDecoder::new(File::open(path).map_err(|e| format!("{}: {e}", path.display()))?)
-            .read_to_end(&mut raw)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        flate2::read::MultiGzDecoder::new(data).read_to_end(&mut raw).map_err(|e| format!("{path}: {e}"))?;
         let b = &raw[..];
         let mut p = 4;
         let (min_shift, depth, conf, names, is_csi, n_ref);
@@ -97,7 +237,7 @@ impl Index {
             depth = 5;
             is_csi = false;
         } else {
-            return Err(format!("{}: not a tabix/CSI index", path.display()));
+            return Err(format!("{}: not a tabix/CSI index", path));
         }
         let mut refs = Vec::with_capacity(n_ref);
         for _ in 0..n_ref {
@@ -188,7 +328,7 @@ impl Index {
 
 pub struct Tabix {
     pub path: PathBuf,
-    file: File,
+    file: Source,
     pub idx: Index,
     /// current decompressed block: (compressed offset, data, compressed size)
     block: Option<(u64, std::sync::Arc<Vec<u8>>, u64)>,
@@ -212,8 +352,54 @@ impl Tabix {
             return Err(format!("ERROR: No index found for {}", path.display()));
         };
         let idx = Index::read(&ip)?;
-        let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let file = Source::Local(File::open(path).map_err(|e| format!("{}: {e}", path.display()))?);
         Ok(Tabix { path: path.to_path_buf(), file, idx, block: None, recent: HashMap::new(), recent_order: Default::default(), last: None })
+    }
+
+    /// Open a local path or a URL (its index fetched with it).
+    pub fn open_any(path: &str) -> Result<Tabix, String> {
+        if !is_remote(path) {
+            return Self::open(Path::new(path));
+        }
+        let (idx_url, data) = match fetch_url(&format!("{path}.csi"))? {
+            Some(d) => (format!("{path}.csi"), d),
+            None => match fetch_url(&format!("{path}.tbi"))? {
+                Some(d) => (format!("{path}.tbi"), d),
+                None => return Err(format!("ERROR: No index found for {path}")),
+            },
+        };
+        let idx = Index::from_bytes(&data, &idx_url)?;
+        Ok(Tabix { path: PathBuf::from(path), file: Source::open(path)?, idx, block: None, recent: HashMap::new(), recent_order: Default::default(), last: None })
+    }
+
+    /// The header lines at the start of the file (those starting with the
+    /// index's comment character).
+    pub fn header_lines(&mut self) -> Result<Vec<String>, String> {
+        let meta = self.idx.conf.meta;
+        let mut out = Vec::new();
+        let mut lines = Vec::new();
+        let mut coff = 0u64;
+        'blocks: loop {
+            self.load_block(coff)?;
+            let (data, csize) = {
+                let b = self.block.as_ref().unwrap();
+                (b.1.clone(), b.2)
+            };
+            if csize == 0 {
+                break;
+            }
+            lines.extend_from_slice(&data);
+            while let Some(p) = lines.iter().position(|&c| c == b'\n') {
+                let l: Vec<u8> = lines.drain(..=p).collect();
+                let s = String::from_utf8_lossy(&l[..l.len() - 1]).trim_end_matches('\r').to_string();
+                if s.as_bytes().first() != Some(&meta) {
+                    break 'blocks;
+                }
+                out.push(s);
+            }
+            coff += csize;
+        }
+        Ok(out)
     }
 
     /// The index's comment character and number of skipped header lines.
@@ -233,10 +419,9 @@ impl Tabix {
             self.block = Some((coff, d.clone(), *c));
             return Ok(());
         }
-        let err = |e: std::io::Error| format!("{}: {e}", self.path.display());
-        self.file.seek(SeekFrom::Start(coff)).map_err(err)?;
         let mut hdr = [0u8; 18];
-        if self.file.read_exact(&mut hdr).is_err() {
+        let pth = self.path.display().to_string();
+        if self.file.read_at(coff, &mut hdr).map_err(|e| format!("{pth}: {e}"))? < 18 {
             self.block = Some((coff, Default::default(), 0));
             return Ok(());
         }
@@ -247,7 +432,9 @@ impl Tabix {
         // BSIZE from the BC extra subfield (assumed first, as bgzip writes)
         let bsize = u16::from_le_bytes([hdr[16], hdr[17]]) as usize + 1;
         let mut rest = vec![0u8; bsize - 18];
-        self.file.read_exact(&mut rest).map_err(|e| format!("{}: {e}", self.path.display()))?;
+        if self.file.read_at(coff + 18, &mut rest).map_err(|e| format!("{pth}: {e}"))? < rest.len() {
+            return Err(format!("{pth}: truncated BGZF block"));
+        }
         let cdata = &rest[xlen - 6..rest.len() - 8];
         let isize = u32::from_le_bytes(rest[rest.len() - 4..].try_into().unwrap()) as usize;
         let mut out = Vec::with_capacity(isize);
