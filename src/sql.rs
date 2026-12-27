@@ -668,7 +668,7 @@ mod tests {
 
     #[test]
     fn interpolation() {
-        let q = interpolate("SELECT * FROM t WHERE a = ? AND b = '?' AND c IN (?, ?)", &[Val::Int(3), "x'y".into(), Val::Null, Val::Real(1.5)]).unwrap();
+        let q = interpolate("SELECT * FROM t WHERE a = ? AND b = '?' AND c IN (?, ?)", &[Val::Int(3), Val::Null, Val::Real(1.5)]).unwrap();
         assert_eq!(q, "SELECT * FROM t WHERE a = 3 AND b = '?' AND c IN (NULL, 1.5)");
         let q = interpolate("? ?", &["a\\b".into(), "c'd".into()]).unwrap();
         assert_eq!(q, "'a\\\\b' 'c\\'d'");

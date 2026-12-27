@@ -22,12 +22,12 @@ fn key(t: &Transcript) -> String {
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let db: Arc<dyn vep_rs::sql::Db> = Arc::new(vep_rs::sql::Sqlite::open(std::path::Path::new(&a[1]), "core").unwrap());
-    let core = vep_rs::dbcore::Core::open(db).unwrap();
+    let core = vep_rs::dbcore::Core::open(db, None).unwrap();
     let cd = vep_rs::cache::CacheDir::open(&vep_rs::cache::CacheOpts {
         root_dir: a[2].clone(), species: a[3].clone(), cache_version: "115".into(), version_is_default: false, assembly: None, refseq: false, merged: false,
     }).unwrap();
     let chrs: Vec<String> = if a.len() > 4 { a[4..].to_vec() } else { core.names().to_vec() };
-    let o = vep_rs::dbcore::LoadOpts { uniprot: true, protein: true, xref_refseq: true, domains: true, otherfeatures: false, merged: false, no_prefetch: false };
+    let o = vep_rs::dbcore::LoadOpts { uniprot: true, protein: true, xref_refseq: true, domains: true, otherfeatures: false, merged: false, no_prefetch: false, raw: false };
     let (mut same, mut diff, mut only_db, mut only_cache) = (0, 0, 0, 0);
     for chr in chrs {
         let len = core.lengths()[&chr];

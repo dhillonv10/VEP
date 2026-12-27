@@ -7,6 +7,7 @@ fn main() {
         root_dir: a[1].clone(),
         species: a[2].clone(),
         cache_version: a[3].clone(),
+        version_is_default: false,
         assembly: None,
         refseq: false,
         merged: false,

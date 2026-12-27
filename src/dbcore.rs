@@ -24,7 +24,6 @@ pub struct SeqRegion {
 #[derive(Debug, Clone)]
 struct CoordSystem {
     id: i64,
-    name: String,
     version: Option<String>,
     rank: i64,
     attrib: String,
@@ -87,7 +86,7 @@ impl Core {
         let cs: Vec<CoordSystem> = q("SELECT coord_system_id, name, version, `rank`, attrib FROM coord_system WHERE species_id = 1")
             .or_else(|_| q("SELECT coord_system_id, name, version, `rank`, attrib FROM coord_system"))?
             .into_iter()
-            .map(|r| CoordSystem { id: i(&r[0]), name: s(&r[1]).unwrap_or_default(), version: s(&r[2]).filter(|v| !v.is_empty()), rank: i(&r[3]), attrib: s(&r[4]).unwrap_or_default() })
+            .map(|r| CoordSystem { id: i(&r[0]), version: s(&r[2]).filter(|v| !v.is_empty()), rank: i(&r[3]), attrib: s(&r[4]).unwrap_or_default() })
             .collect();
         let seq_level = cs.iter().find(|c| c.attrib.contains("sequence_level")).map(|c| c.id);
         let attrib_codes: HashMap<i64, String> =
