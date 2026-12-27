@@ -60,3 +60,10 @@ UPDATE transcript SET analysis_id = 60003 WHERE gene_id = 31785;
 UPDATE transcript SET biotype = 'artifact' WHERE gene_id = 29462;
 INSERT INTO transcript_attrib (transcript_id, attrib_type_id, value)
  SELECT transcript_id, 218, 'readthrough' FROM transcript WHERE gene_id = 29140;
+
+-- RefSeqHGVS: NM_ accessions as the stable ids of every third transcript of
+-- chromosome I, as in human otherfeatures databases; that of YAL060W with a
+-- coding sequence three bases short of the core's, so not mappable
+UPDATE transcript t JOIN xref x ON x.xref_id = t.display_xref_id
+ SET t.stable_id = x.display_label WHERE t.seq_region_id = 33 AND MOD(t.transcript_id, 3) = 0;
+UPDATE translation SET seq_end = seq_end - 3 WHERE transcript_id = 30333;

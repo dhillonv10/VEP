@@ -568,3 +568,10 @@ rf_hgvs_in_local   | yeast/refseq_hgvs.txt | --no_stats --format hgvs --symbol |
 rf_hgvs_in_refseq  | yeast/refseq_hgvs.txt | --no_stats --format hgvs --refseq --symbol | ydbl
 rf_hgvs_in_merged  | yeast/refseq_hgvs.txt | --no_stats --format hgvs --merged --symbol --hgvs | ydbl
 rf_hgvs_in_amb     | yeast/refseq_hgvs.txt | --no_stats --format hgvs --refseq --ambiguous_hgvs | ydb
+reg_basic          | yeast/refseqfix.vcf | --no_stats --symbol | yreg
+reg_refseq         | yeast/refseqfix.vcf | --no_stats --refseq --check_existing | yreg
+pl_refseqhgvs      | yeast/refseqfix.vcf | --no_stats --plugin RefSeqHGVS | yreg
+pl_refseqhgvs_hgvs | yeast/refseqfix.vcf | --no_stats --plugin RefSeqHGVS --hgvs --vcf | yreg
+pl_refseqhgvs_json | yeast/refseqfix.vcf | --no_stats --plugin RefSeqHGVS --json --shift_hgvs 0 | yreg
+pl_refseqhgvs_noal | yeast/refseqfix.vcf | --no_stats --plugin RefSeqHGVS | ydb
+pl_refseqhgvs_off  | yeast/refseqfix.vcf | --no_stats --plugin RefSeqHGVS | yeast

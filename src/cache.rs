@@ -88,6 +88,8 @@ pub struct ProteinFeature {
 #[derive(Debug, Default, Clone)]
 pub struct CacheInfo {
     pub db_id: i64,
+    /// the translation's stable id (database transcripts)
+    pub tl_stable_id: Option<String>,
     pub symbol_source: Option<String>,
     pub hgnc_id: Option<String>,
     pub protein: Option<String>,

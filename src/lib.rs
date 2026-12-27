@@ -25,6 +25,7 @@ pub mod http;
 pub mod install;
 pub mod plugins;
 pub mod regfeat;
+pub mod registry;
 pub mod runner;
 pub mod seq;
 pub mod sql;

@@ -63,3 +63,18 @@ python3 "$ROOT/scripts/make_fixture_input.py" "$ROOT/testdata/yeast/genome.fa" "
 "$ROOT/scripts/make_otherfeatures_testdata.sh" "$B" "$SOCK"
 python3 "$ROOT/scripts/make_regfix_input.py" "$ROOT/testdata/yeast/genome.fa" "$ROOT/testdata"
 python3 "$ROOT/scripts/make_refseq_input.py" "$ROOT/testdata/yeast/genome.fa" "$ROOT/testdata"
+# a registry file naming the test server's databases, with "Human" an alias
+# of yeast for plugins that hard-code the species (base yreg)
+H=${VEP_TEST_DB_HOST:-127.0.0.1}; P=${VEP_TEST_DB_PORT:-3306}; U=${VEP_TEST_DB_USER:-ens}
+cat > "$ROOT/testdata/yeast/registry.pm" <<REG
+# yeast test databases; "Human" is an alias of the species
+use Bio::EnsEMBL::DBSQL::DBAdaptor;
+use Bio::EnsEMBL::Variation::DBSQL::DBAdaptor;
+my \$host = '$H';
+my \$port = $P;
+Bio::EnsEMBL::DBSQL::DBAdaptor->new(-host => \$host, -port => \$port, -user => '$U', -dbname => 'saccharomyces_cerevisiae_core_115_4', -species => 'saccharomyces_cerevisiae', -group => 'core');
+Bio::EnsEMBL::DBSQL::DBAdaptor->new(-host => \$host, -port => \$port, -user => '$U', -dbname => 'saccharomyces_cerevisiae_otherfeatures_115_4', -species => 'saccharomyces_cerevisiae', -group => 'otherfeatures');
+Bio::EnsEMBL::Variation::DBSQL::DBAdaptor->new(-host => \$host, -port => \$port, -user => '$U', -dbname => 'saccharomyces_cerevisiae_variation_115_4', -species => 'saccharomyces_cerevisiae');
+Bio::EnsEMBL::Registry->add_alias('saccharomyces_cerevisiae', 'Human');
+1;
+REG

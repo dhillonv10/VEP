@@ -106,11 +106,59 @@ fn pick(names: &[String], species: &str, group: &str, version: &str) -> Option<S
     c.last().map(|s| s.to_string())
 }
 
+type Conns = (Arc<dyn Db>, Option<Arc<dyn Db>>, Option<Arc<dyn Db>>, Option<Arc<dyn Db>>, String, Option<PathBuf>);
+
+/// The databases a registry file gives a species: its own DBAdaptors
+/// first, then those of its load_registry_from_db servers.
+fn registry_conns(reg: &crate::registry::Registry, species: &str, version: &str) -> Result<Conns, String> {
+    let open_db = |d: &crate::registry::RegDb| -> Result<Arc<dyn Db>, String> {
+        if d.driver == "sqlite" {
+            return Ok(Arc::new(Sqlite::open(std::path::Path::new(&d.dbname), &d.dbname)?));
+        }
+        let o = MysqlOpts { host: d.host.clone(), port: d.port, user: d.user.clone(), password: d.pass.clone(), db: Some(d.dbname.clone()) };
+        Ok(Arc::new(Mysql::open(&o)?))
+    };
+    let mut server_names: Vec<Option<Vec<String>>> = vec![None; reg.servers.len()];
+    let mut find = |group: &str| -> Result<Option<(Arc<dyn Db>, String)>, String> {
+        if let Some(d) = reg.db(species, group) {
+            return Ok(Some((open_db(d)?, d.host.clone())));
+        }
+        for (i, s) in reg.servers.iter().enumerate() {
+            let o = MysqlOpts { host: s.host.clone(), port: s.port, user: s.user.clone(), password: s.pass.clone(), db: None };
+            if server_names[i].is_none() {
+                server_names[i] = Some(
+                    mysql_databases(&o, &format!("{species}_"))
+                        .map_err(|e| format!("ERROR: Could not connect to database server {}:{}: {e}", o.host, o.port))?,
+                );
+            }
+            let v = s.db_version.as_deref().unwrap_or(version);
+            if let Some(n) = pick(server_names[i].as_ref().unwrap(), species, group, v) {
+                let o = MysqlOpts { db: Some(n), ..o };
+                return Ok(Some((Arc::new(Mysql::open(&o)?) as Arc<dyn Db>, s.host.clone())));
+            }
+        }
+        Ok(None)
+    };
+    let (core, host) = find("core")?.ok_or_else(|| format!("ERROR: No core database for species {species} in the registry file"))?;
+    let var = find("variation")?.map(|x| x.0);
+    let fg = find("funcgen")?.map(|x| x.0);
+    let of = find("otherfeatures")?.map(|x| x.0);
+    Ok((core, var, fg, of, host, None))
+}
+
 impl DbMode {
     pub fn connect(cfg: &Config) -> Result<DbMode, String> {
-        let species = species_alias(cfg.str_or("species", "homo_sapiens"));
+        let registry = match cfg.s("registry") {
+            Some(f) => Some(crate::registry::Registry::load(f)?),
+            None => None,
+        };
+        let species = match registry.as_ref().and_then(|r| r.species(cfg.str_or("species", "homo_sapiens"))) {
+            Some(s) => s.to_string(),
+            None => species_alias(cfg.str_or("species", "homo_sapiens")),
+        };
         let version = cfg.s("db_version").unwrap_or(crate::of::API_VERSION).to_string();
-        let host_given = cfg.on("_host_given");
+        // a registry file names the databases: no local copy is looked for
+        let host_given = cfg.on("_host_given") || registry.is_some();
         let dir = PathBuf::from(cfg.str_or("dir", "."));
         let mut local = None;
         if !host_given {
@@ -133,9 +181,9 @@ impl DbMode {
                 ));
             }
         }
-        type Conns = (Arc<dyn Db>, Option<Arc<dyn Db>>, Option<Arc<dyn Db>>, Option<Arc<dyn Db>>, String, Option<PathBuf>);
-        let (core_db, var_db, fg_db, of_db, host, local_core): Conns = match local {
-            Some((cp, cn, var, fg, of)) => {
+        let (core_db, var_db, fg_db, of_db, host, local_core): Conns = match (local, registry) {
+            (_, Some(reg)) => registry_conns(&reg, &species, &version)?,
+            (Some((cp, cn, var, fg, of)), None) => {
                 let core: Arc<dyn Db> = Arc::new(Sqlite::open(&cp, &cn)?);
                 let var = match var {
                     Some((vp, vn)) => Some(Arc::new(Sqlite::open(&vp, &vn)?) as Arc<dyn Db>),
@@ -151,7 +199,7 @@ impl DbMode {
                 };
                 (core, var, fg, of, "local".to_string(), Some(cp))
             }
-            None => {
+            (None, None) => {
                 let mut o = MysqlOpts {
                     host: cfg.str_or("host", "ensembldb.ensembl.org").to_string(),
                     port: cfg.str_or("port", "3306").parse().map_err(|_| "ERROR: --port must be a number".to_string())?,
@@ -215,6 +263,7 @@ impl DbMode {
             otherfeatures: cfg.s("core_type") == Some("otherfeatures"),
             merged: cfg.on("merged"),
             no_prefetch: cfg.on("no_prefetch"),
+            raw: false,
         };
         let mut d = DbMode {
             include_failed: Default::default(),
@@ -712,6 +761,26 @@ impl DbMode {
     /// A transcript as database mode builds it, by transcript_id.
     pub fn transcript_by_dbid(&self, id: i64) -> Result<Option<crate::transcript::Transcript>, String> {
         self.transcript_by_dbid_in(self.opts.otherfeatures, id)
+    }
+
+    /// The transcripts of the otherfeatures database that overlap a span
+    /// (TranscriptAdaptor::fetch_all_by_Slice), each with its
+    /// translation's stable id.
+    pub fn ofeat_overlapping(&self, chr: &str, start: i64, end: i64) -> Vec<(crate::transcript::Transcript, Option<String>)> {
+        let Some(of) = &self.ofeat else { return vec![] };
+        let opts = LoadOpts { otherfeatures: true, no_prefetch: false, raw: true, ..self.opts.clone() };
+        let pheno = |_: &str| false;
+        let mut out = Vec::new();
+        for r in (start - 1).max(0) / REGION_SIZE..=(end - 1).max(0) / REGION_SIZE {
+            let Ok(trs) = of.region_transcripts(chr, r, REGION_SIZE, &opts, &pheno) else { continue };
+            for t in trs {
+                if t.end >= start && t.start <= end {
+                    let tl = t.cache.as_ref().and_then(|c| c.tl_stable_id.clone());
+                    out.push((t, tl));
+                }
+            }
+        }
+        out
     }
 
     /// A transcript of the core (or the otherfeatures) database by

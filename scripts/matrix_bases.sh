@@ -21,6 +21,9 @@ base_args() {
     # the cache, online: ID/HGVS/SPDI input still goes to the server
     yeast_online)
       echo "--cache --dir_cache yeast --fasta yeast/genome.fa --host ${VEP_TEST_DB_HOST:-127.0.0.1} --port ${VEP_TEST_DB_PORT:-3306} --user ${VEP_TEST_DB_USER:-ens} --species saccharomyces_cerevisiae" ;;
+    # the same databases named by a --registry file (make_db_testdata.sh)
+    yreg)
+      echo "--database --registry yeast/registry.pm --species saccharomyces_cerevisiae" ;;
     ydbl)
       if [ "$2" = rs ]; then echo "--database --dir ydb --species saccharomyces_cerevisiae"
       else base_args ydb truth; fi ;;

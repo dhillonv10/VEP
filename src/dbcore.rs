@@ -63,6 +63,9 @@ pub struct LoadOpts {
     pub otherfeatures: bool,
     pub merged: bool,
     pub no_prefetch: bool,
+    /// every transcript, with its stable id, as the TranscriptAdaptor
+    /// gives them (no annotation source's rules)
+    pub raw: bool,
 }
 
 fn s(v: &Val) -> Option<String> {
@@ -339,19 +342,19 @@ impl Core {
                     continue;
                 }
                 let logic = tr[9].int().and_then(|a| self.analyses.get(&a)).cloned().unwrap_or_default();
-                if logic == "estgene" {
+                if logic == "estgene" && !o.raw {
                     continue;
                 }
                 let biotype = s(&tr[4]).unwrap_or_default();
-                if biotype == "artifact" {
+                if biotype == "artifact" && !o.raw {
                     continue;
                 }
                 let tattr: Vec<(String, String)> = attribs.get(&tid).cloned().unwrap_or_default();
-                if tattr.iter().any(|(c, _)| c == "readthrough_tra") {
+                if tattr.iter().any(|(c, _)| c == "readthrough_tra") && !o.raw {
                     continue;
                 }
                 let display_xref = tr[8].int().and_then(|x| dxrefs.get(&x)).map(|d| d.display.clone());
-                if o.otherfeatures {
+                if o.otherfeatures && !o.raw {
                     let asm = self.assembly().unwrap_or_default();
                     let grch37 = asm.contains("GRCh37");
                     let refseq_import = regex_like_refseq_import(&logic, grch37);
@@ -470,6 +473,7 @@ impl Core {
                         };
                         let start_exon_phase = t.exons[si].phase;
                         let tl_stable = s(&tl[2]);
+                        info.tl_stable_id = tl_stable.clone();
                         let txl = tl_xrefs.get(&tl_id).cloned().unwrap_or_default();
                         let gb: Vec<&XrefRow> = txl.iter().filter(|x| x.db == "GenBank").collect();
                         // hgvs_protein's reference name: the translation's
