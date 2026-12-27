@@ -12,10 +12,13 @@ data.
 - `--custom` VCF/BED/GFF/GTF/bigWig annotation, local or over HTTP(S).
 - All 85 plugins of VEP_plugins 115. Those that ran external programs now
   have the program built in: GeneSplicer, LD (`ld_vcf`) and Draw (libgd).
-- `filter_vep`, and `vep-rs install` in place of `INSTALL.pl`.
-- Output matches VEP 115 line for line on a 614-configuration parity
-  matrix (see [Testing](#testing)), and runs one to two orders of magnitude
-  faster (see [Benchmarks](#benchmarks)).
+- The other programs of the VEP package: `filter_vep`, `variant_recoder`,
+  `haplo` (Haplosaurus), `vep_convert_cache` (Sereal and tabix conversion),
+  and `vep-rs install` in place of `INSTALL.pl`.
+- Output matches VEP 115 line for line on a 625-configuration parity
+  matrix, plus 25 variant_recoder and 18 haplo configurations (see
+  [Testing](#testing)), and runs one to two orders of magnitude faster
+  (see [Benchmarks](#benchmarks)).
 
 ## Install
 
@@ -23,8 +26,11 @@ data.
 cargo build --release
 ```
 
-This produces `target/release/vep-rs` and `target/release/filter_vep`. Both
-are self-contained; copy them anywhere on your `PATH`. Building needs only a
+This produces `target/release/vep-rs` and, under their VEP names,
+`filter_vep`, `variant_recoder`, `haplo` and `vep_convert_cache` (also
+reachable as `vep-rs variant_recoder`, `vep-rs haplo` and
+`vep-rs convert_cache`). All are self-contained; copy them anywhere on
+your `PATH`. Building needs only a
 Rust toolchain (edition 2024). SQLite and TLS are compiled in, and system CA
 certificates are used for HTTPS.
 
@@ -118,6 +124,25 @@ LOFTEE, UTRAnnotator, ...). Three plugins used to need programs:
 - **Draw.** PNGs are drawn natively and are pixel-identical to the images
   Perl's GD produces.
 
+### variant_recoder, haplo and vep_convert_cache
+
+These take the options of their Perl namesakes and write the same output.
+
+```bash
+variant_recoder --id rs699,ENST00000366667.6:c.803T>C --species homo_sapiens --pretty
+variant_recoder -i ids.txt --fields id,hgvsg,spdi,vcf_string --vcf_string --database --dir ydb
+
+haplo -i phased.vcf.gz --cache --offline --fasta genome.fa -o haplotypes.txt
+haplo -i phased.vcf.gz --cache --offline --json --haplotype_frequencies freqs.txt
+
+vep_convert_cache --dir ~/.vep --species all --version all --sereal
+```
+
+variant_recoder runs on a server or on local database copies
+(`--dir`, from `vep-rs db install`). haplo reads caches, GFF + FASTA or a
+database. vep_convert_cache writes Sereal files that both vep-rs and Perl
+VEP can read, and bgzip/tabix-indexed variant files.
+
 ### Remote files
 
 `--custom` files, plugin data and bigWig files may be `http://`, `https://`
@@ -148,10 +173,23 @@ where VEP is plainly wrong, and every such case is listed here:
   Amino_acids columns show.
 - **Plain-gzip FASTA.** Perl VEP crashes on it (htslib cannot index it).
   vep-rs streams it, and reads bgzipped FASTA at random as VEP does.
+- **variant_recoder `--var_synonyms` with VCF or ID input of structural
+  variants** dies in Perl (a method called on the wrong object). vep-rs
+  gives an empty synonym list.
+- **haplo, missing alleles.** In a genotype such as `0|.` Perl takes the
+  missing allele for an empty one and deletes the reference bases, so a
+  haplotype gains a spurious deletion. vep-rs leaves that copy as
+  reference.
+- **haplo, variant links.** A CDS diff's `variation_feature` is found with
+  the transcript's own coordinates. Perl used those of the buffer's last
+  transcript, so for a variant shared by two transcripts it often found
+  none and left the link out of the JSON.
+- **haplo, Sereal caches.** The transcript-coordinate scan also reads
+  `N-M.sereal` files; Perl's scan only looked for `N-M.gz`.
 
 ## Testing
 
-`tests/matrix.txt` lists 614 configurations: options, input formats, output
+`tests/matrix.txt` lists 625 configurations: options, input formats, output
 formats, caches, GFF, database and registry modes, `--custom` sources and
 every plugin, with their error paths. Each one is run through VEP 115 and
 through vep-rs, and the outputs, warnings and any files the run writes are
@@ -163,7 +201,15 @@ scripts/make_db_testdata.sh ...           # MySQL fixtures; other make_*.sh/py s
 VEP_PLUGINS=/path/to/VEP_plugins scripts/truth_matrix.sh /path/to/vep/env/bin   # VEP 115 truth
 scripts/rs_matrix.sh                      # vep-rs
 python3 scripts/matrix_compare.py .       # one line per configuration: OK or DIFF
+python3 scripts/recoder_compare.py /path/to/vep/env/bin target/release/variant_recoder
+python3 scripts/haplo_compare.py /path/to/vep/env/bin target/release/haplo
 ```
+
+`tests/recoder.txt` and `tests/haplo.txt` hold the variant_recoder and
+haplo configurations; their compare scripts run Perl and vep-rs and
+compare parsed JSON or text. `scripts/make_convert_testdata.sh` checks
+vep_convert_cache: the caches it converts, with Perl and with vep-rs, are
+bases of matrix configurations, so each tool's output is read by both.
 
 Truth comes from bioconda's `ensembl-vep=115.2` with the matching
 VEP_plugins checkout. `PERL_HASH_SEED=0` is set so that plugins whose
@@ -188,13 +234,20 @@ differ only by date and version.
 | path | what |
 |---|---|
 | `src/runner.rs`, `src/config.rs` | the run, option parsing (VEP's GetOptions spec) |
-| `src/effects/`, `src/consequence*.rs` | consequence engine (VariationEffect.pm and friends) |
-| `src/cache*.rs`, `src/storable.rs` | VEP cache reader (Storable/Sereal) |
-| `src/dbmode.rs`, `src/mysql.rs`, `src/ensdb.rs` | database mode, MySQL protocol client, local databases |
+| `src/effects.rs`, `src/effects/` | consequence engine (VariationEffect.pm and friends) |
+| `src/transcript.rs`, `src/hgvs.rs`, `src/seq.rs` | transcript model, HGVS, sequence utilities |
+| `src/vcf.rs`, `src/variant.rs`, `src/dbinput.rs` | input parsers (VCF, VEP, HGVS, SPDI, IDs, CAID) |
+| `src/of.rs`, `src/json.rs`, `src/stats.rs` | output formats and run statistics |
+| `src/cache.rs`, `src/storable.rs`, `src/sereal.rs` | VEP cache reader (Storable and Sereal) |
+| `src/dbmode.rs`, `src/dbcore.rs`, `src/sql.rs`, `src/ensdb.rs` | database mode, MySQL protocol client, local databases |
+| `src/custom.rs`, `src/regfeat.rs`, `src/colocated.rs` | `--custom`, regulatory features, known variants |
 | `src/plugins/` | the 85 plugins |
 | `src/genesplicer.rs`, `src/vcfcoll.rs`, `src/gd.rs` | GeneSplicer, LD/ld_vcf, libgd ports |
-| `src/tabix.rs`, `src/bigwig.rs`, `src/fasta.rs` | bgzip/tabix/CSI, bigWig, FASTA readers |
-| `src/bin/filter_vep.rs` | filter_vep |
+| `src/tabix.rs`, `src/bgzf.rs`, `src/htsidx.rs`, `src/bigwig.rs`, `src/fasta.rs`, `src/http.rs` | bgzip/tabix/CSI, bigWig, FASTA readers, remote files |
+| `src/filter.rs`, `src/recoder.rs`, `src/haplo.rs`, `src/convert_cache.rs` | filter_vep, variant_recoder, haplo, vep_convert_cache |
+| `src/install.rs` | `vep-rs install` (INSTALL.pl) |
+| `src/perlhash.rs` | Perl hash-order emulation where VEP's output leaks it |
+| `src/bin/` | the `filter_vep`, `variant_recoder`, `haplo`, `vep_convert_cache` binaries |
 | `scripts/` | test-data generators, parity harness, benchmark |
 
 ## License

@@ -2266,3 +2266,177 @@ pub fn par_chunks<T: Sync, R: Send>(items: &[T], threads: usize, f: impl Fn(&[T]
 pub fn mask(s: &str) -> String {
     mask_paths(s)
 }
+
+/// What haplo (Haplosaurus) needs from the annotation sources the Runner
+/// set up: the transcript tree, and the transcripts of a buffer in the
+/// order VEP's get_all_features_by_InputBuffer gives them.
+impl Runner {
+    pub fn config(&self) -> &Config {
+        &self.cfg
+    }
+
+    /// Parser::validate_chr's _have_chr.
+    pub fn haplo_have_chr(&self, chr: &str) -> bool {
+        let mut vf = Vf { chr: chr.to_string(), ..Default::default() };
+        self.have_chr(&mut vf)
+    }
+
+    /// The cache directory (not in database mode).
+    pub fn haplo_cache_dir(&self) -> Option<std::path::PathBuf> {
+        let c = self.cache.as_ref()?;
+        if c.dir.db.is_some() {
+            return None;
+        }
+        Some(c.dir.dir.clone())
+    }
+
+    /// TranscriptTree::populate_tree: (chromosome, start, end) of the
+    /// transcripts the tree is built from. A cache's come from its
+    /// transcript_coords.txt, written by scanning the cache when missing
+    /// (Cache::Transcript::tree_file); a database's are its protein_coding
+    /// transcripts; a GFF/GTF file's every transcript it holds.
+    pub fn haplo_tree(&mut self) -> Result<Vec<(String, i64, i64)>, String> {
+        if let Some(c) = &self.cache {
+            if let Some(db) = &c.dir.db {
+                return db.core.protein_coding_spans();
+            }
+            let file = c.dir.dir.join("transcript_coords.txt");
+            if !file.exists() {
+                if !self.cfg.on("quiet") {
+                    println!("INFO: Scanning cache for transcript coordinates. This may take a while but will only run once per cache.");
+                }
+                let tmp = c.dir.dir.join(format!("transcript_coords.txt.tmp{}", std::process::id()));
+                let mut out = String::new();
+                let mut chrs: Vec<String> = std::fs::read_dir(&c.dir.dir)
+                    .map_err(|e| e.to_string())?
+                    .flatten()
+                    .filter(|e| e.path().is_dir())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| !n.starts_with('.'))
+                    .collect();
+                chrs.sort();
+                for chr in chrs {
+                    let mut files: Vec<String> = std::fs::read_dir(c.dir.dir.join(&chr))
+                        .map_err(|e| e.to_string())?
+                        .flatten()
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .collect();
+                    files.sort();
+                    for f in files {
+                        // /\d+\-\d+\.gz/
+                        let Some(s) = region_file_start(&f) else { continue };
+                        for t in c.dir.load_region(&chr, (s - 1) / c.dir.region_size)? {
+                            if t.biotype == "protein_coding" {
+                                out.push_str(&format!("{chr}\t{}\t{}\n", t.start, t.end));
+                            }
+                        }
+                    }
+                }
+                std::fs::write(&tmp, out).map_err(|e| format!("ERROR: Could not write to transcript coords file: {e}"))?;
+                std::fs::rename(&tmp, &file).map_err(|e| e.to_string())?;
+            }
+            let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+            let mut v = Vec::new();
+            for l in text.lines() {
+                let f: Vec<&str> = l.split('\t').collect();
+                if f.len() >= 3 {
+                    if let (Ok(s), Ok(e)) = (f[1].parse(), f[2].parse()) {
+                        v.push((f[0].to_string(), s, e));
+                    }
+                }
+            }
+            return Ok(v);
+        }
+        let mut v = Vec::new();
+        for (chr, cd) in &self.chroms {
+            for t in &cd.index.transcripts {
+                v.push((chr.clone(), t.start, t.end));
+            }
+        }
+        Ok(v)
+    }
+
+    /// The protein function prediction matrices of a database translation
+    /// (by its peptide's MD5); None outside database mode.
+    pub fn haplo_db_predictions(&self, peptide: &str) -> Option<HashMap<String, crate::cache::PredMatrix>> {
+        let db = self.cache.as_ref()?.dir.db.as_ref()?;
+        db.predictions(peptide).ok().map(|p| (*p).clone())
+    }
+
+    /// TranscriptHaplotypeContainer::_default_ploidy: in database mode the
+    /// variation database's meta ploidy (2 when it has none), else 2.
+    pub fn haplo_ploidy(&self) -> usize {
+        let Some(db) = self.cache.as_ref().and_then(|c| c.dir.db.as_ref()) else { return 2 };
+        let Some(v) = &db.var else { return 2 };
+        let rows = v.query("SELECT meta_value FROM meta WHERE meta_key = 'ploidy' ORDER BY meta_id", &[]).unwrap_or_default();
+        rows.first().and_then(|r| r[0].text()).and_then(|t| t.trim().parse().ok()).filter(|&p: &usize| p > 0).unwrap_or(2)
+    }
+
+    /// The source's name for a VF chromosome (get_source_chr_name).
+    pub fn haplo_source_chr(&self, chr: &str) -> String {
+        self.chrom_key(chr).unwrap_or_else(|| chr.to_string())
+    }
+
+    /// AnnotationSource::get_all_features_by_InputBuffer for a buffer of
+    /// variants on one chromosome: the transcripts of each cache region
+    /// in turn (in file order), duplicates merged, those beyond the
+    /// buffer's span (plus the up/downstream distance) dropped; each with
+    /// its sequences.
+    pub fn haplo_features(&mut self, chr: &str, coords: &[(i64, i64)]) -> Result<Vec<(Transcript, TrSeqs)>, String> {
+        let ud = self.oc.up.max(self.oc.down);
+        let (min, max) = coords.iter().fold((i64::MAX, i64::MIN), |(a, b), &(s, e)| (a.min(s.min(e)), b.max(s.max(e))));
+        let trs: Vec<Transcript> = if self.cache.is_some() {
+            let vfs: Vec<Vf> = coords.iter().map(|&(s, e)| Vf { chr: chr.to_string(), start: s, end: e, strand: 1, ..Default::default() }).collect();
+            self.load_cache_regions(&vfs)?;
+            let Some(key) = self.chrom_key(chr) else { return Ok(vec![]) };
+            let cache = self.cache.as_ref().unwrap();
+            let mut regions: Vec<i64> = Vec::new();
+            for &(s, e) in coords {
+                for r in cache.dir.regions(s, e, ud) {
+                    if !regions.contains(&r) {
+                        regions.push(r);
+                    }
+                }
+            }
+            let all: Vec<Transcript> = regions
+                .iter()
+                .flat_map(|r| cache.loaded.get(&key).and_then(|m| m.get(r)).cloned().unwrap_or_default())
+                .collect();
+            if cache.db_merged {
+                let (rs, ens): (Vec<_>, Vec<_>) = all.into_iter().partition(|t| t.cache.as_ref().unwrap().source_cache.as_deref() == Some("RefSeq"));
+                let mut v = merge_features(ens, false);
+                v.extend(merge_features(rs, true));
+                v
+            } else {
+                merge_features(all, matches!(cache.source_type.as_str(), "refseq" | "merged"))
+            }
+        } else {
+            let Some(key) = self.chrom_key(chr) else { return Ok(vec![]) };
+            self.chroms[&key].index.transcripts.clone()
+        };
+        let trs: Vec<Transcript> = trs.into_iter().filter(|t| t.start <= max + ud && t.end >= min - ud).collect();
+        let seq = self.chrom_seq(chr).or_else(|| {
+            let k = self.chrom_key(chr)?;
+            self.chrom_seq(&k)
+        });
+        let empty: Vec<u8> = Vec::new();
+        let seq_ref: &[u8] = seq.as_deref().map(|s| s.as_slice()).unwrap_or(&empty);
+        let vep_compat = self.oc.vep_compat;
+        Ok(trs.into_iter().map(|t| {
+            let sq = t.build_seqs(seq_ref, vep_compat);
+            (t, sq)
+        }).collect())
+    }
+}
+
+/// The start of a transcript region file name, N-M.gz (Perl's scan,
+/// /\d+\-\d+\.gz/, misses the N-M.sereal files of a Sereal cache, which
+/// left their tree empty).
+fn region_file_start(f: &str) -> Option<i64> {
+    let stem = f.strip_suffix(".gz").or_else(|| f.strip_suffix(".sereal"))?;
+    let (s, e) = stem.split_once('-')?;
+    if s.is_empty() || e.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) || !e.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}

@@ -497,7 +497,7 @@ impl DbMode {
     }
 
     /// get_sift_polyphen: the matrices for a peptide, by its MD5.
-    fn predictions(&self, peptide: &str) -> Result<Arc<HashMap<String, PredMatrix>>, String> {
+    pub fn predictions(&self, peptide: &str) -> Result<Arc<HashMap<String, PredMatrix>>, String> {
         let md5 = format!("{:x}", <md5::Md5 as md5::Digest>::digest(peptide.as_bytes()));
         if let Some((_, d)) = self.preds.lock().unwrap().iter().find(|(m, _)| *m == md5) {
             return Ok(d.clone());

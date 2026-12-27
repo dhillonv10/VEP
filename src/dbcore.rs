@@ -916,3 +916,21 @@ impl Core {
         Ok(r.first().and_then(|r| r[0].text()))
     }
 }
+
+impl Core {
+    /// TranscriptAdaptor::fetch_all_by_biotype('protein_coding'): the
+    /// (seq_region name, start, end) of every such transcript.
+    pub fn protein_coding_spans(&self) -> Result<Vec<(String, i64, i64)>, String> {
+        let rows = self.db.query(
+            "SELECT seq_region_id, seq_region_start, seq_region_end FROM transcript WHERE biotype = 'protein_coding' AND is_current = 1",
+            &[],
+        )?;
+        Ok(rows
+            .iter()
+            .filter_map(|r| {
+                let sr = self.region_by_id(i(&r[0]))?;
+                Some((sr.name.clone(), i(&r[1]), i(&r[2])))
+            })
+            .collect())
+    }
+}

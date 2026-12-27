@@ -1,0 +1,23 @@
+# haplo (Haplosaurus) parity: name | input | arguments
+# Inputs are made by scripts/haplo_compare.py from the files named:
+# yeast/ld/*.vcf.gz (SGRP strains) and mixed21.vcf (three samples, indels).
+# Perl reads a copy where a missing allele of a called genotype is "0"
+# (see src/haplo.rs: Perl turned missing alleles into deletions).
+hp_y_small        | yeast_small   | --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae --fasta yeast/genome.fa
+hp_y_small_json   | yeast_small   | --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae --fasta yeast/genome.fa --json
+hp_y_small_nofa   | yeast_small   | --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae
+hp_y_II           | yeast_II      | --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae --fasta yeast/genome.fa
+hp_y_II_json      | yeast_II      | --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae --fasta yeast/genome.fa --json
+hp_y_dont_export  | yeast_small   | --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae --json --dont_export seq,aligned_sequences,samples
+hp_y_tfilter      | yeast_II      | --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae --transcript_filter "stable_id match YB"
+hp_y_db           | yeast_small   | --database --host 127.0.0.1 --port 3306 --user ens --species saccharomyces_cerevisiae
+hp_y_db_json      | yeast_small   | --database --host 127.0.0.1 --port 3306 --user ens --species saccharomyces_cerevisiae --json
+hp_y_freqs        | yeast_small   | --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae --haplotype_frequencies haplo/freqs.txt
+hp_y_freqs_tr     | yeast_small   | --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae --haplotype_frequencies haplo/freqs_tr.txt
+hp_y_freqs_nohead | yeast_small   | --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae --haplotype_frequencies haplo/freqs_nohead.txt
+hp_h21            | h21           | --cache --offline --dir_cache hcache --fasta chr21.fa
+hp_h21_json       | h21           | --cache --offline --dir_cache hcache --fasta chr21.fa --json
+hp_h21_basic      | h21           | --cache --offline --dir_cache hcache --fasta chr21.fa --gencode_basic
+hp_h21_gff        | h21           | --gff chr21.sorted.gff3.gz --fasta chr21.fa
+hp_h21_gff_json   | h21           | --gff chr21.sorted.gff3.gz --fasta chr21.fa --json
+hp_none           | nohit         | --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae

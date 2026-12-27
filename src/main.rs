@@ -33,6 +33,9 @@ Ensembl databases (local copies, kept current; see vep-rs db --help):
 Variant recoding (replaces variant_recoder; also the variant_recoder binary):
   vep-rs variant_recoder --id rs699 [--species SPECIES] [--pretty]
 
+Haplotypes (replaces haplo / Haplosaurus; also the haplo binary):
+  vep-rs haplo -i phased.vcf --cache [--json] [-o OUT]
+
 Cache conversion (replaces vep_convert_cache; also the vep_convert_cache binary):
   vep-rs convert_cache --dir DIR --species all --version all [--sereal]
 
@@ -42,7 +45,7 @@ Plugin data tools:
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() || (args[0] != "db" && args[0] != "install" && args[0] != "convert_cache" && args[0] != "variant_recoder" && args[0] != "recode" && args.iter().any(|a| a == "--help" || a == "-help" || a == "-h")) {
+    if args.is_empty() || (args[0] != "db" && args[0] != "install" && args[0] != "convert_cache" && args[0] != "variant_recoder" && args[0] != "recode" && args[0] != "haplo" && args.iter().any(|a| a == "--help" || a == "-help" || a == "-h")) {
         print!("{USAGE}");
         return;
     }
@@ -55,6 +58,12 @@ fn main() {
     }
     if args[0] == "variant_recoder" || args[0] == "recode" {
         if let Err(e) = vep_rs::recoder::cli(&args[1..]) {
+            die(&e);
+        }
+        return;
+    }
+    if args[0] == "haplo" {
+        if let Err(e) = vep_rs::haplo::cli(&args[1..]) {
             die(&e);
         }
         return;
