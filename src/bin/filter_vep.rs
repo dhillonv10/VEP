@@ -1,6 +1,7 @@
 //! filter_vep: filter VEP output (VCF or tab/default format) on its
 //! annotation fields. A port of ensembl-vep's filter_vep script.
 
+use std::sync::Arc;
 use flate2::read::MultiGzDecoder;
 use regex::Regex;
 use std::collections::{BTreeSet, HashMap};
@@ -126,12 +127,19 @@ fn so_ontology() -> Ontology {
 }
 
 /// filter_vep's parse_line.
-fn parse_line(line: &str, headers: &[String], delim: char, main: Option<&Data>) -> Data {
-    let mut d: Data = main.cloned().unwrap_or_default();
+fn parse_line(line: &str, headers: &[Arc<str>], delim: char, main: Option<&Data>) -> Data {
+    let mut d: Data = match main {
+        Some(m) => {
+            let mut d = Data::with_capacity_and_hasher(m.len() + headers.len() + 8, Default::default());
+            d.extend(m.iter().map(|(k, v)| (k.clone(), v.clone())));
+            d
+        }
+        None => Data::with_capacity_and_hasher(headers.len() + 8, Default::default()),
+    };
     // split($delimiter, $line, -1): an empty line has no fields
     let fields: Vec<&str> = if line.is_empty() { vec![] } else { line.split(delim).collect() };
     for (i, v) in fields.into_iter().enumerate() {
-        let k = headers.get(i).cloned().unwrap_or_default();
+        let k = headers.get(i).cloned().unwrap_or_else(|| Arc::from(""));
         d.insert(k, Some(v.to_string()));
     }
     d.insert("INFO".into(), None);
@@ -140,18 +148,48 @@ fn parse_line(line: &str, headers: &[String], delim: char, main: Option<&Data>) 
             let mut kv = chunk.split('=');
             let k = kv.next().unwrap_or("").to_string();
             let v = kv.next().map(String::from);
-            d.insert(k, v);
+            d.insert(k.into(), v);
         }
     }
     for (k, v) in d.iter_mut() {
-        if v.as_deref().is_some_and(|x| x.is_empty() || (k != "Allele" && x == "-")) {
+        if v.as_deref().is_some_and(|x| x.is_empty() || (&**k != "Allele" && x == "-")) {
             *v = None;
         }
     }
     for h in headers {
-        d.entry(h.clone()).or_insert(None);
+        if !d.contains_key(&**h) {
+            d.insert(h.clone(), None);
+        }
     }
     d
+}
+
+/// The values `m/WORD=(.+?)(;|$|\s)/g` captures: after each `WORD=`, its
+/// first character whatever it is, then up to a `;`, whitespace or the
+/// end; the search resumes after the terminator.
+fn info_values<'a>(line: &'a str, word_eq: &str) -> Vec<&'a str> {
+    let b = line.as_bytes();
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(k) = line[from..].find(word_eq) {
+        let v0 = from + k + word_eq.len();
+        // `.` matches any character but a newline
+        let Some(c) = line[v0..].chars().next().filter(|&c| c != '\n') else {
+            from += k + 1;
+            continue;
+        };
+        let mut e = v0 + c.len_utf8();
+        // Perl's \s: space, \t, \n, \r, \f, \v (and $ before a final newline)
+        while e < b.len() && !matches!(b[e], b';' | b' ' | b'\t' | b'\n' | b'\r' | 0x0c | 0x0b) {
+            e += 1;
+        }
+        out.push(&line[v0..e]);
+        from = if e < b.len() { e + 1 } else { e };
+        if from >= b.len() {
+            break;
+        }
+    }
+    out
 }
 
 fn detect_format(line: &str) -> &'static str {
@@ -201,7 +239,7 @@ fn parse_headers(raw: &[String], vcf_info_field: &str) -> Headers {
 
 fn open_input(path: Option<&str>, gz: bool) -> Box<dyn BufRead> {
     let Some(p) = path else {
-        return Box::new(BufReader::new(std::io::stdin()));
+        return Box::new(BufReader::with_capacity(1 << 20, std::io::stdin()));
     };
     if !std::path::Path::new(p).exists() {
         die(&format!("ERROR: Could not find input file {p}\n"));
@@ -211,9 +249,9 @@ fn open_input(path: Option<&str>, gz: bool) -> Box<dyn BufRead> {
     let n = f.read(&mut magic).unwrap_or(0);
     let f = std::fs::File::open(p).unwrap_or_else(|_| die(&format!("ERROR: Could not read from input file {p}\n")));
     if p.ends_with(".gz") || gz || (n == 2 && magic == [0x1f, 0x8b]) {
-        Box::new(BufReader::new(MultiGzDecoder::new(f)))
+        Box::new(BufReader::with_capacity(1 << 20, MultiGzDecoder::new(BufReader::with_capacity(1 << 20, f))))
     } else {
-        Box::new(BufReader::new(f))
+        Box::new(BufReader::with_capacity(1 << 20, f))
     }
 }
 
@@ -269,17 +307,21 @@ fn main() {
         ));
     }
     let mut out: Box<dyn Write> = if output_file.to_lowercase().contains("stdout") {
-        Box::new(std::io::BufWriter::new(std::io::stdout()))
+        Box::new(std::io::BufWriter::with_capacity(1 << 20, std::io::stdout()))
     } else {
-        Box::new(std::io::BufWriter::new(
+        Box::new(std::io::BufWriter::with_capacity(1 << 20, 
             std::fs::File::create(&output_file).unwrap_or_else(|_| die(&format!("ERROR: Could not write to output file {output_file}\n"))),
         ))
     };
 
     let csq_re = Regex::new(&format!(r"({vcf_info_field})=(.+?)(;|$|\s)")).unwrap_or_else(|e| die(&e.to_string()));
+    // a plain field name is found without the regex engine, whose
+    // backtracking capture of `(.+?)` is slow on long annotated lines
+    let csq_word = (!vcf_info_field.is_empty() && vcf_info_field.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')).then(|| format!("{vcf_info_field}="));
     let mut raw_headers: Vec<String> = Vec::new();
     let mut hdr: Option<Headers> = None;
-    let mut headers: Vec<String> = Vec::new();
+    let mut headers: Vec<Arc<str>> = Vec::new();
+    let mut col_keys: Vec<Arc<str>> = Vec::new();
     let mut line_number: u64 = 0;
     let mut count: f64 = 0.0;
     let mut missing = 0u64;
@@ -317,7 +359,8 @@ fn main() {
                 writeln!(out, "{}", raw_headers.join("\n")).ok();
             }
             let h = parse_headers(&raw_headers, &vcf_info_field);
-            headers = h.headers.clone().or_else(|| h.col_headers.clone()).unwrap_or_else(|| die("ERROR: No headers found in input file\n"));
+            headers = h.headers.clone().or_else(|| h.col_headers.clone()).unwrap_or_else(|| die("ERROR: No headers found in input file\n")).iter().map(|x| Arc::from(x.as_str())).collect();
+            col_keys = h.col_headers.iter().flatten().map(|x| Arc::from(x.as_str())).collect();
             if list {
                 out.flush().ok();
                 println!("Available fields:\n");
@@ -328,7 +371,7 @@ fn main() {
             }
             hdr = Some(h);
         }
-        let h = hdr.as_ref().unwrap();
+        let _ = hdr.as_ref().unwrap();
         let fmt = format.get_or_insert_with(|| detect_format(&line).to_string()).clone();
         if fmt != "vcf" && only_matched {
             die("ERROR: --only_matched is compatible only with VCF files\n");
@@ -344,11 +387,11 @@ fn main() {
         if fmt == "tab" {
             data.push(parse_line(&line, &headers, '\t', None));
             chunks.push(line.clone());
-            if !headers.iter().any(|x| x == "Extra") {
+            if !headers.iter().any(|x| &**x == "Extra") {
                 filter_set.limit_synonym_search(true);
             }
         } else if fmt == "vcf" {
-            let mut main = parse_line(&line, h.col_headers.as_deref().unwrap_or(&[]), '\t', None);
+            let mut main = parse_line(&line, &col_keys, '\t', None);
             let ws: Vec<&str> = {
                 let mut v: Vec<&str> = line.split(|c: char| c.is_whitespace()).collect();
                 // split /\s+/: runs of whitespace are one separator, a
@@ -366,10 +409,14 @@ fn main() {
                 if field == "CSQ" {
                     continue;
                 }
-                main.insert(field.to_string(), parts.get(1).map(|x| x.to_string()));
+                main.insert(field.into(), parts.get(1).map(|x| x.to_string()));
             }
-            for c in csq_re.captures_iter(&line) {
-                chunks.extend(perl::split_drop_trailing(&c[2], ',').into_iter().map(String::from));
+            let values: Vec<&str> = match &csq_word {
+                Some(w) => info_values(&line, w),
+                None => csq_re.captures_iter(&line).map(|c| c.get(2).unwrap().as_str()).collect(),
+            };
+            for v in values {
+                chunks.extend(perl::split_drop_trailing(v, ',').into_iter().map(String::from));
                 data.extend(chunks.iter().map(|ch| parse_line(ch, &headers, '|', Some(&main))));
             }
             if data.is_empty() {

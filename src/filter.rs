@@ -15,7 +15,40 @@ use std::sync::Mutex;
 
 /// A record: field name to value (`None` is Perl's undef; a missing key
 /// is a field that does not exist).
-pub type Data = HashMap<String, Option<String>>;
+pub type Data = HashMap<std::sync::Arc<str>, Option<String>, FxBuild>;
+
+/// A fast, non-keyed hash (FxHash) for field maps: filter_vep builds one
+/// per consequence of every line, and nothing depends on their order.
+#[derive(Default, Clone, Copy)]
+pub struct FxBuild;
+
+pub struct FxHasher(u64);
+
+impl std::hash::BuildHasher for FxBuild {
+    type Hasher = FxHasher;
+    fn build_hasher(&self) -> FxHasher {
+        FxHasher(0)
+    }
+}
+
+impl std::hash::Hasher for FxHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        let mut c = bytes.chunks_exact(8);
+        for w in &mut c {
+            self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(w.try_into().unwrap())).wrapping_mul(K);
+        }
+        for &b in c.remainder() {
+            self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(K);
+        }
+    }
+    fn write_u8(&mut self, i: u8) {
+        self.write(&[i]);
+    }
+}
 
 /// Descendant term names of an ontology term, for `is_child`.
 pub type Ontology = Box<dyn Fn(&str) -> Result<Vec<String>, String> + Send + Sync>;
@@ -331,22 +364,22 @@ impl FilterSet {
         } else {
             let mut syn = self.synonyms.lock().unwrap();
             if let Some(s) = syn.get(field) {
-                input = s.as_ref().and_then(|k| data.get(k).cloned().flatten());
+                input = s.as_ref().and_then(|k| data.get(k.as_str()).cloned().flatten());
             } else {
                 let lc = field.to_lowercase();
                 let uc = field.to_uppercase();
                 let us = format!("_{field}");
-                if let Some(k) = [lc, uc, us].into_iter().find(|k| data.contains_key(k)) {
-                    input = data[&k].clone();
+                if let Some(k) = [lc, uc, us].into_iter().find(|k| data.contains_key(k.as_str())) {
+                    input = data[k.as_str()].clone();
                     syn.insert(field.to_string(), Some(k));
                 } else {
                     let re = Regex::new(&format!("(?i)^{field}")).or_else(|_| Regex::new(&format!("(?i)^{}", regex::escape(field)))).unwrap();
-                    let matches: Vec<&String> = data.keys().filter(|k| re.is_match(k)).collect();
+                    let matches: Vec<&str> = data.keys().map(|k| &**k).filter(|k| re.is_match(k)).collect();
                     if matches.len() == 1 {
                         // remembered, but this lookup still returns undef
-                        syn.insert(field.to_string(), Some(matches[0].clone()));
+                        syn.insert(field.to_string(), Some(matches[0].to_string()));
                     } else if matches.len() > 1 {
-                        let mut m: Vec<&str> = matches.iter().map(|s| s.as_str()).collect();
+                        let mut m: Vec<&str> = matches;
                         m.sort();
                         return Err(format!("ERROR: Multiple data fields found matching query field \"{field}\": {}", m.join(", ")));
                     } else if self.limit_synonym_search.load(std::sync::atomic::Ordering::Relaxed) {
@@ -439,9 +472,9 @@ mod tests {
 /// them: the keys of VEP's Bio::EnsEMBL::Transcript hash at filter time.
 /// References (slice, translation, ...) are present but opaque.
 pub fn transcript_record(tr: &crate::transcript::Transcript) -> Data {
-    let mut d = Data::new();
+    let mut d = Data::default();
     let mut put = |k: &str, v: Option<String>| {
-        d.insert(k.to_string(), v);
+        d.insert(k.into(), v);
     };
     let opaque = |class: &str| Some(format!("{class}=HASH(0x0)"));
     if let Some(c) = &tr.cache {
