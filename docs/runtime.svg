@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="488" viewBox="0 0 980 488" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="Run time of Ensembl VEP 115 and vep-rs">
+<title>Run time of Ensembl VEP 115 and vep-rs</title>
+<rect width="980" height="488" rx="8" fill="#ffffff"/>
+<text x="24.0" y="34.0" font-size="17" fill="#191919" text-anchor="start" font-weight="600">Run time, log scale (shorter is better)</text>
+<text x="24.0" y="56.0" font-size="13" fill="#666666" text-anchor="start" font-weight="normal">Wall-clock seconds on 4 CPUs, start-up included; every pair of outputs is identical</text>
+<circle cx="336" cy="76" r="6" fill="#f47230"/>
+<text x="348.0" y="80.0" font-size="13" fill="#666666" text-anchor="start" font-weight="normal">Ensembl VEP 115 (Perl)</text>
+<circle cx="526" cy="76" r="6" fill="#257de0"/>
+<text x="538.0" y="80.0" font-size="13" fill="#666666" text-anchor="start" font-weight="normal">vep-rs</text>
+<text x="956.0" y="80.0" font-size="13" fill="#666666" text-anchor="end" font-weight="normal">speed-up</text>
+<line x1="330.0" y1="88" x2="330.0" y2="432" stroke="#e6e6e6" stroke-width="1"/>
+<text x="330.0" y="452.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">0.1 s</text>
+<line x1="461.6" y1="88" x2="461.6" y2="432" stroke="#e6e6e6" stroke-width="1"/>
+<text x="461.6" y="452.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">1 s</text>
+<line x1="593.2" y1="88" x2="593.2" y2="432" stroke="#e6e6e6" stroke-width="1"/>
+<text x="593.2" y="452.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">10 s</text>
+<line x1="695.6" y1="88" x2="695.6" y2="432" stroke="#e6e6e6" stroke-width="1"/>
+<text x="695.6" y="452.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">1 min</text>
+<line x1="827.2" y1="88" x2="827.2" y2="432" stroke="#e6e6e6" stroke-width="1"/>
+<text x="827.2" y="452.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">10 min</text>
+<line x1="330" y1="432" x2="890" y2="432" stroke="#b3b3b3" stroke-width="1"/>
+<text x="316.0" y="113.5" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">haplo, 100 human chr21 records</text>
+<line x1="498.4" y1="109.0" x2="778.9" y2="109.0" stroke="#b3b3b3" stroke-width="2"/>
+<circle cx="778.9" cy="109.0" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>4 min 17 s</title></circle>
+<circle cx="498.4" cy="109.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>1.9 s</title></circle>
+<text x="956.0" y="113.5" font-size="13" fill="#191919" text-anchor="end" font-weight="600">135×</text>
+<text x="316.0" y="147.5" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">52,000 ClinVar variants, GFF3 + FASTA</text>
+<line x1="555.4" y1="143.0" x2="787.6" y2="143.0" stroke="#b3b3b3" stroke-width="2"/>
+<circle cx="787.6" cy="143.0" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>5 min 00 s</title></circle>
+<circle cx="555.4" cy="143.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>5.2 s</title></circle>
+<text x="956.0" y="147.5" font-size="13" fill="#191919" text-anchor="end" font-weight="600">58×</text>
+<text x="316.0" y="181.5" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">52,000 ClinVar variants, cache, --everything</text>
+<line x1="644.1" y1="177.0" x2="839.7" y2="177.0" stroke="#b3b3b3" stroke-width="2"/>
+<circle cx="839.7" cy="177.0" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>12 min 27 s</title></circle>
+<circle cx="644.1" cy="177.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>24 s</title></circle>
+<text x="956.0" y="181.5" font-size="13" fill="#191919" text-anchor="end" font-weight="600">31×</text>
+<text x="316.0" y="215.5" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">26,400 variants, cache, --hgvs --check_existing</text>
+<line x1="612.4" y1="211.0" x2="796.8" y2="211.0" stroke="#b3b3b3" stroke-width="2"/>
+<circle cx="796.8" cy="211.0" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>5 min 53 s</title></circle>
+<circle cx="612.4" cy="211.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>14 s</title></circle>
+<text x="956.0" y="215.5" font-size="13" fill="#191919" text-anchor="end" font-weight="600">25×</text>
+<text x="316.0" y="249.5" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">--database (MySQL), 444 yeast variants</text>
+<line x1="366.1" y1="245.0" x2="528.6" y2="245.0" stroke="#b3b3b3" stroke-width="2"/>
+<circle cx="528.6" cy="245.0" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>3.2 s</title></circle>
+<circle cx="366.1" cy="245.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>0.2 s</title></circle>
+<text x="956.0" y="249.5" font-size="13" fill="#191919" text-anchor="end" font-weight="600">17×</text>
+<text x="316.0" y="283.5" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">variant_recoder, 1,000 records (MySQL)</text>
+<line x1="493.4" y1="279.0" x2="653.7" y2="279.0" stroke="#b3b3b3" stroke-width="2"/>
+<circle cx="653.7" cy="279.0" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>29 s</title></circle>
+<circle cx="493.4" cy="279.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>1.7 s</title></circle>
+<text x="956.0" y="283.5" font-size="13" fill="#191919" text-anchor="end" font-weight="600">17×</text>
+<text x="316.0" y="317.5" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">3,000 variants, cache, --everything</text>
+<line x1="557.9" y1="313.0" x2="684.4" y2="313.0" stroke="#b3b3b3" stroke-width="2"/>
+<circle cx="684.4" cy="313.0" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>49 s</title></circle>
+<circle cx="557.9" cy="313.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>5.4 s</title></circle>
+<text x="956.0" y="317.5" font-size="13" fill="#191919" text-anchor="end" font-weight="600">9×</text>
+<text x="316.0" y="351.5" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">filter_vep, 433 MB annotated VCF</text>
+<line x1="577.3" y1="347.0" x2="692.5" y2="347.0" stroke="#b3b3b3" stroke-width="2"/>
+<circle cx="692.5" cy="347.0" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>57 s</title></circle>
+<circle cx="577.3" cy="347.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>7.6 s</title></circle>
+<text x="956.0" y="351.5" font-size="13" fill="#191919" text-anchor="end" font-weight="600">8×</text>
+<text x="316.0" y="385.5" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">52,000 ClinVar variants, cache, VEP --fork 4</text>
+<line x1="646.2" y1="381.0" x2="758.1" y2="381.0" stroke="#b3b3b3" stroke-width="2"/>
+<circle cx="758.1" cy="381.0" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>2 min 59 s</title></circle>
+<circle cx="646.2" cy="381.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>25 s</title></circle>
+<text x="956.0" y="385.5" font-size="13" fill="#191919" text-anchor="end" font-weight="600">7×</text>
+<text x="316.0" y="419.5" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">haplo, yeast chr I, 39 strains</text>
+<line x1="378.3" y1="415.0" x2="473.2" y2="415.0" stroke="#b3b3b3" stroke-width="2"/>
+<circle cx="473.2" cy="415.0" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>1.2 s</title></circle>
+<circle cx="378.3" cy="415.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>0.2 s</title></circle>
+<text x="956.0" y="419.5" font-size="13" fill="#191919" text-anchor="end" font-weight="600">5×</text>
+<text x="24.0" y="474.0" font-size="11" fill="#666666" text-anchor="start" font-weight="normal">Source: scripts/benchmark.py, docs/benchmarks.json</text>
+</svg>

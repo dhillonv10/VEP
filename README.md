@@ -21,6 +21,8 @@ data.
   chromosome-scale annotation, and 5 to 135 times faster across all the
   benchmarks, with less memory (see [Benchmarks](#benchmarks)).
 
+![Run time of Ensembl VEP 115 and vep-rs on ten tasks: vep-rs is 5 to 135 times faster, with identical output](docs/runtime.svg)
+
 ## Install
 
 ```bash
@@ -206,6 +208,8 @@ where VEP is plainly wrong, and every such case is listed here:
 
 Results of the last full run (2026-12-28, VEP 115.2 as the reference):
 
+![Test results: 763 of 765 cases identical to VEP 115 or passing, 2 skipped, none failing](docs/tests.svg)
+
 | suite | cases | result |
 |---|---:|---|
 | VEP parity matrix (`tests/matrix.txt`) | 625 | 625 identical to VEP 115 |
@@ -271,6 +275,10 @@ Measured on 2026-12-28 on a 4-CPU x86_64 Linux machine (Xeon at 2.3 GHz,
 16 GB RAM), VEP 115.2 from Bioconda against vep-rs from this repository.
 Every scenario's outputs were compared line by line.
 
+![Run time per task, log scale](docs/runtime.svg)
+
+![Peak memory per task: vep-rs uses 23 to 88% less, except against VEP split over four processes](docs/memory.svg)
+
 | scenario | VEP 115 | vep-rs | speed-up | VEP peak RSS | vep-rs peak RSS | identical lines |
 |---|---:|---:|---:|---:|---:|---:|
 | GFF3 + FASTA, 52,000 ClinVar chr21 variants | 5 m 00 s | 5.2 s | 58x | 1356 MiB | 736 MiB | 100.000% |
@@ -299,7 +307,8 @@ Notes:
   download is counted. `db_yeast` and `variant_recoder` query the same
   local MySQL server.
 
-Reproduce with `scripts/benchmark.py VEP_ENV_BIN target/release/vep-rs`.
+Reproduce with `scripts/benchmark.py VEP_ENV_BIN target/release/vep-rs`;
+`scripts/make_charts.py` redraws the figures from `docs/benchmarks.json`.
 Times are wall-clock and include start-up and cache loading. "Identical
 lines" counts output data lines present in both outputs; header lines
 differ only by date and version.
@@ -324,6 +333,7 @@ differ only by date and version.
 | `src/perlhash.rs` | Perl hash-order emulation where VEP's output leaks it |
 | `src/bin/` | the `filter_vep`, `variant_recoder`, `haplo`, `vep_convert_cache` binaries |
 | `scripts/` | test-data generators, parity harness, benchmark |
+| `docs/` | benchmark results (`benchmarks.json`) and the README's figures |
 
 ## License
 

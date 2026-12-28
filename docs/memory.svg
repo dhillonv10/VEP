@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="508" viewBox="0 0 980 508" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="Peak memory of Ensembl VEP 115 and vep-rs">
+<title>Peak memory of Ensembl VEP 115 and vep-rs</title>
+<rect width="980" height="508" rx="8" fill="#ffffff"/>
+<text x="24.0" y="34.0" font-size="17" fill="#191919" text-anchor="start" font-weight="600">Peak memory (less is better)</text>
+<text x="24.0" y="56.0" font-size="13" fill="#666666" text-anchor="start" font-weight="normal">Largest single process, MiB; VEP's --fork children are separate processes</text>
+<circle cx="336" cy="76" r="6" fill="#f47230"/>
+<text x="348.0" y="80.0" font-size="13" fill="#666666" text-anchor="start" font-weight="normal">Ensembl VEP 115 (Perl)</text>
+<circle cx="526" cy="76" r="6" fill="#257de0"/>
+<text x="538.0" y="80.0" font-size="13" fill="#666666" text-anchor="start" font-weight="normal">vep-rs</text>
+<text x="956.0" y="80.0" font-size="13" fill="#666666" text-anchor="end" font-weight="normal">vep-rs vs VEP</text>
+<line x1="330.0" y1="88" x2="330.0" y2="452" stroke="#e6e6e6" stroke-width="1"/>
+<text x="330.0" y="472.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">0</text>
+<line x1="423.3" y1="88" x2="423.3" y2="452" stroke="#e6e6e6" stroke-width="1"/>
+<text x="423.3" y="472.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">400</text>
+<line x1="516.7" y1="88" x2="516.7" y2="452" stroke="#e6e6e6" stroke-width="1"/>
+<text x="516.7" y="472.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">800</text>
+<line x1="610.0" y1="88" x2="610.0" y2="452" stroke="#e6e6e6" stroke-width="1"/>
+<text x="610.0" y="472.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">1,200</text>
+<line x1="703.3" y1="88" x2="703.3" y2="452" stroke="#e6e6e6" stroke-width="1"/>
+<text x="703.3" y="472.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">1,600</text>
+<line x1="796.7" y1="88" x2="796.7" y2="452" stroke="#e6e6e6" stroke-width="1"/>
+<text x="796.7" y="472.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">2,000</text>
+<line x1="890.0" y1="88" x2="890.0" y2="452" stroke="#e6e6e6" stroke-width="1"/>
+<text x="890.0" y="472.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">2,400</text>
+<line x1="330" y1="88" x2="330" y2="452" stroke="#b3b3b3" stroke-width="1"/>
+<text x="316.0" y="114.0" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">26,400 variants, cache, --hgvs --check_existing</text>
+<path d="M330,98.0 h503.0 a4,4 0 0 1 4,4 v3 a4,4 0 0 1 -4,4 h-503.0 z" fill="#f47230"><title>2,173 MiB</title></path>
+<path d="M330,111.0 h217.4 a4,4 0 0 1 4,4 v3 a4,4 0 0 1 -4,4 h-217.4 z" fill="#257de0"><title>949 MiB</title></path>
+<text x="956.0" y="114.0" font-size="13" fill="#191919" text-anchor="end" font-weight="600">−56%</text>
+<text x="316.0" y="150.0" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">52,000 ClinVar variants, cache, --everything</text>
+<path d="M330,134.0 h378.4 a4,4 0 0 1 4,4 v3 a4,4 0 0 1 -4,4 h-378.4 z" fill="#f47230"><title>1,639 MiB</title></path>
+<path d="M330,147.0 h204.1 a4,4 0 0 1 4,4 v3 a4,4 0 0 1 -4,4 h-204.1 z" fill="#257de0"><title>892 MiB</title></path>
+<text x="956.0" y="150.0" font-size="13" fill="#191919" text-anchor="end" font-weight="600">−46%</text>
+<text x="316.0" y="186.0" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">52,000 ClinVar variants, GFF3 + FASTA</text>
+<path d="M330,170.0 h312.4 a4,4 0 0 1 4,4 v3 a4,4 0 0 1 -4,4 h-312.4 z" fill="#f47230"><title>1,356 MiB</title></path>
+<path d="M330,183.0 h167.7 a4,4 0 0 1 4,4 v3 a4,4 0 0 1 -4,4 h-167.7 z" fill="#257de0"><title>736 MiB</title></path>
+<text x="956.0" y="186.0" font-size="13" fill="#191919" text-anchor="end" font-weight="600">−46%</text>
+<text x="316.0" y="222.0" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">3,000 variants, cache, --everything</text>
+<path d="M330,206.0 h270.9 a4,4 0 0 1 4,4 v3 a4,4 0 0 1 -4,4 h-270.9 z" fill="#f47230"><title>1,178 MiB</title></path>
+<path d="M330,219.0 h207.7 a4,4 0 0 1 4,4 v3 a4,4 0 0 1 -4,4 h-207.7 z" fill="#257de0"><title>907 MiB</title></path>
+<text x="956.0" y="222.0" font-size="13" fill="#191919" text-anchor="end" font-weight="600">−23%</text>
+<text x="316.0" y="258.0" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">haplo, 100 human chr21 records</text>
+<path d="M330,242.0 h213.7 a4,4 0 0 1 4,4 v3 a4,4 0 0 1 -4,4 h-213.7 z" fill="#f47230"><title>933 MiB</title></path>
+<path d="M330,255.0 h34.2 a4,4 0 0 1 4,4 v3 a4,4 0 0 1 -4,4 h-34.2 z" fill="#257de0"><title>164 MiB</title></path>
+<text x="956.0" y="258.0" font-size="13" fill="#191919" text-anchor="end" font-weight="600">−82%</text>
+<text x="316.0" y="294.0" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">52,000 ClinVar variants, cache, VEP --fork 4</text>
+<path d="M330,278.0 h139.4 a4,4 0 0 1 4,4 v3 a4,4 0 0 1 -4,4 h-139.4 z" fill="#f47230"><title>615 MiB</title></path>
+<path d="M330,291.0 h202.2 a4,4 0 0 1 4,4 v3 a4,4 0 0 1 -4,4 h-202.2 z" fill="#257de0"><title>884 MiB</title></path>
+<text x="956.0" y="294.0" font-size="13" fill="#191919" text-anchor="end" font-weight="600">+44%</text>
+<text x="316.0" y="330.0" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">variant_recoder, 1,000 records (MySQL)</text>
+<path d="M330,314.0 h94.0 a4,4 0 0 1 4,4 v3 a4,4 0 0 1 -4,4 h-94.0 z" fill="#f47230"><title>420 MiB</title></path>
+<path d="M330,327.0 h11.8 a4,4 0 0 1 4,4 v3 a4,4 0 0 1 -4,4 h-11.8 z" fill="#257de0"><title>68 MiB</title></path>
+<text x="956.0" y="330.0" font-size="13" fill="#191919" text-anchor="end" font-weight="600">−84%</text>
+<text x="316.0" y="366.0" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">--database (MySQL), 444 yeast variants</text>
+<path d="M330,350.0 h30.1 a4,4 0 0 1 4,4 v3 a4,4 0 0 1 -4,4 h-30.1 z" fill="#f47230"><title>146 MiB</title></path>
+<path d="M330,363.0 h4.4 a4,4 0 0 1 4,4 v3 a4,4 0 0 1 -4,4 h-4.4 z" fill="#257de0"><title>36 MiB</title></path>
+<text x="956.0" y="366.0" font-size="13" fill="#191919" text-anchor="end" font-weight="600">−76%</text>
+<text x="316.0" y="402.0" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">haplo, yeast chr I, 39 strains</text>
+<path d="M330,386.0 h20.3 a4,4 0 0 1 4,4 v3 a4,4 0 0 1 -4,4 h-20.3 z" fill="#f47230"><title>104 MiB</title></path>
+<path d="M330,399.0 h0.0 a4,4 0 0 1 4,4 v3 a4,4 0 0 1 -4,4 h0.0 z" fill="#257de0"><title>13 MiB</title></path>
+<text x="956.0" y="402.0" font-size="13" fill="#191919" text-anchor="end" font-weight="600">−88%</text>
+<text x="316.0" y="438.0" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">filter_vep, 433 MB annotated VCF</text>
+<path d="M330,422.0 h0.0 a4,4 0 0 1 4,4 v3 a4,4 0 0 1 -4,4 h0.0 z" fill="#f47230"><title>16 MiB</title></path>
+<path d="M330,435.0 h0.0 a4,4 0 0 1 4,4 v3 a4,4 0 0 1 -4,4 h0.0 z" fill="#257de0"><title>8 MiB</title></path>
+<text x="956.0" y="438.0" font-size="13" fill="#191919" text-anchor="end" font-weight="600">−50%</text>
+<text x="24.0" y="494.0" font-size="11" fill="#666666" text-anchor="start" font-weight="normal">Source: scripts/benchmark.py, docs/benchmarks.json</text>
+</svg>

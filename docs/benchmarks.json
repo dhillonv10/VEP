@@ -1,0 +1,116 @@
+{
+ "machine": "x86_64, 4 CPUs, Linux 6.18.44-fc-v5796",
+ "date": "2026-12-28",
+ "results": [
+  {
+   "id": "gff_clinvar",
+   "description": "GFF3 + FASTA, 52,000 ClinVar chr21 variants",
+   "vep_s": 300.0497349619982,
+   "vep_mib": 1355.8984375,
+   "vep_rc": 0,
+   "rs_s": 5.161242635003873,
+   "rs_mib": 735.78515625,
+   "rs_rc": 0,
+   "agreement_pct": 100.0
+  },
+  {
+   "id": "cache_clinvar",
+   "description": "chr21 cache + FASTA, 52,000 variants, --everything",
+   "vep_s": 746.8924064989988,
+   "vep_mib": 1638.87890625,
+   "vep_rc": 0,
+   "rs_s": 24.35621810000157,
+   "rs_mib": 891.69140625,
+   "rs_rc": 0,
+   "agreement_pct": 100.0
+  },
+  {
+   "id": "cache_clinvar_fork4",
+   "description": "as above, --fork 4",
+   "vep_s": 178.98687960799725,
+   "vep_mib": 614.5390625,
+   "vep_rc": 0,
+   "rs_s": 25.282453623003676,
+   "rs_mib": 883.61328125,
+   "rs_rc": 0,
+   "agreement_pct": 100.0
+  },
+  {
+   "id": "cache_small",
+   "description": "chr21 cache + FASTA, 3,000 variants, --everything (start-up bound)",
+   "vep_s": 49.347159633005504,
+   "vep_mib": 1178.26171875,
+   "vep_rc": 0,
+   "rs_s": 5.394877447004546,
+   "rs_mib": 907.19921875,
+   "rs_rc": 0,
+   "agreement_pct": 100.0
+  },
+  {
+   "id": "cache_synthetic_tab",
+   "description": "chr21 cache, 26,400 synthetic variants, tab output, --hgvs --check_existing",
+   "vep_s": 352.63984832600545,
+   "vep_mib": 2172.671875,
+   "vep_rc": 0,
+   "rs_s": 13.99672435499815,
+   "rs_mib": 948.890625,
+   "rs_rc": 0,
+   "agreement_pct": 100.0
+  },
+  {
+   "id": "db_yeast",
+   "description": "--database (local MySQL, yeast), 444 variants, --check_existing --hgvs",
+   "vep_s": 3.23036497800058,
+   "vep_mib": 146.26953125,
+   "vep_rc": 0,
+   "rs_s": 0.18807808500423562,
+   "rs_mib": 35.8125,
+   "rs_rc": 0,
+   "agreement_pct": 100.0
+  },
+  {
+   "id": "filter_vep",
+   "description": "filter_vep on the 52,000-variant --everything VCF",
+   "vep_s": 56.83382291199814,
+   "vep_mib": 15.63671875,
+   "vep_rc": 0,
+   "rs_s": 7.573520525002095,
+   "rs_mib": 7.875,
+   "rs_rc": 0,
+   "agreement_pct": 100.0
+  },
+  {
+   "id": "variant_recoder",
+   "description": "variant_recoder, 1,000 yeast VCF records, all fields (local MySQL)",
+   "vep_s": 28.798849642000278,
+   "vep_mib": 420.015625,
+   "vep_rc": 0,
+   "rs_s": 1.7446887230034918,
+   "rs_mib": 67.7265625,
+   "rs_rc": 0,
+   "agreement_pct": 100.0
+  },
+  {
+   "id": "haplo_yeast",
+   "description": "haplo, SGRP chr I (982 records, 39 strains), cache + FASTA",
+   "vep_s": 1.2243157800039626,
+   "vep_mib": 104.140625,
+   "vep_rc": 0,
+   "rs_s": 0.23267869200208224,
+   "rs_mib": 12.85546875,
+   "rs_rc": 0,
+   "agreement_pct": 100.0
+  },
+  {
+   "id": "haplo_h21",
+   "description": "haplo, 100 chr21 records (every 30th of mixed21), 2 samples, cache + FASTA",
+   "vep_s": 257.46586992299854,
+   "vep_mib": 932.890625,
+   "vep_rc": 0,
+   "rs_s": 1.9030160149995936,
+   "rs_mib": 163.69921875,
+   "rs_rc": 0,
+   "agreement_pct": 100.0
+  }
+ ]
+}
