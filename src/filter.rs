@@ -432,7 +432,7 @@ mod tests {
     use super::*;
 
     fn d(kv: &[(&str, Option<&str>)]) -> Data {
-        kv.iter().map(|(k, v)| (k.to_string(), v.map(String::from))).collect()
+        kv.iter().map(|(k, v)| (std::sync::Arc::from(*k), v.map(String::from))).collect()
     }
 
     fn ev(f: &str, data: &Data) -> i64 {
