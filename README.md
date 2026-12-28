@@ -273,8 +273,8 @@ Notes:
   separate processes, so its total memory with `--fork 4` is several times
   the figure shown.
 - The full 500-record human haplo set (`hp_h21`, every sixth record of
-  `mixed21.vcf`) takes VEP's haplo about 1.5 hours and over 7 GB of memory.
-  vep-rs takes 16 seconds.
+  `mixed21.vcf`) takes VEP's haplo 1 h 40 min and 7 GB of memory.
+  vep-rs takes 16 seconds, with the same 3,241 output lines.
 - Both tools read the same uncompressed FASTA, so no index rebuild or
   download is counted. `db_yeast` and `variant_recoder` query the same
   local MySQL server.
