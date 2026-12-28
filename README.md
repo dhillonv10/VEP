@@ -223,6 +223,11 @@ python3 scripts/haplo_compare.py /path/to/vep/env/bin target/release/haplo
 against a local mirror of the Ensembl FTP layout
 (`scripts/make_mirror_testdata.sh`): INSTALL.pl's options, `--status` and
 `--update`, a damaged download, and annotation with the installed cache.
+`scripts/live_ensembl_test.sh target/release/vep-rs [DIR] [samtools]` does
+the same against the live Ensembl FTP (about 400 MB): it installs the
+newest yeast cache, FASTA and databases, and requires cache and
+`--database` annotation of the same variants to be identical. With
+release 116 both installs take about two minutes and all checks pass.
 
 `tests/recoder.txt` and `tests/haplo.txt` hold the variant_recoder and
 haplo configurations; their compare scripts run Perl and vep-rs and
