@@ -50,7 +50,22 @@ TOOLS = [
      "variant_recoder", f"-i yeast/db1k.vcf --vcf_string {DB} --species saccharomyces_cerevisiae", None),
     ("haplo_yeast", "haplo, SGRP chr I (982 records, 39 strains), cache + FASTA",
      "haplo", "-i haplo/yeast_I.perl.vcf --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae --fasta yeast/genome.fa --force", "-o"),
+    ("haplo_h21", "haplo, 100 chr21 records (every 30th of mixed21), 2 samples, cache + FASTA",
+     "haplo", "-i haplo/h21s.perl.vcf --cache --offline --dir_cache hcache --fasta chr21.fa --force", "-o"),
 ]
+
+
+# Linux keeps a process's peak-RSS mark across exec, so a command started
+# from this (large, by then) process would inherit its peak: each command
+# is started from a small helper process instead.
+HELPER = r"""
+import os, sys
+p = os.fork()
+if p == 0:
+    os.execv("/bin/sh", ["sh", "-c", sys.argv[1]])
+_, status, ru = os.wait4(p, 0)
+print(ru.ru_maxrss, os.waitstatus_to_exitcode(status))
+"""
 
 
 def run(cmd, out_path):
@@ -58,11 +73,12 @@ def run(cmd, out_path):
     if os.path.exists(out_path):
         os.remove(out_path)
     t0 = time.perf_counter()
-    p = subprocess.Popen(cmd, shell=True, cwd=T, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    _, status, ru = os.wait4(p.pid, 0)
+    p = subprocess.run([sys.executable, "-c", HELPER, cmd], cwd=T, stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True)
     secs = time.perf_counter() - t0
-    # Linux: the largest peak among the shell and its waited-for descendants
-    return secs, ru.ru_maxrss / 1024.0, os.waitstatus_to_exitcode(status)
+    # the largest peak among the shell and its waited-for descendants
+    rss, rc = p.stdout.split()[-2:]
+    return secs, int(rss) / 1024.0, int(rc)
 
 
 def data_lines(path):

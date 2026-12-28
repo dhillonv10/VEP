@@ -16,9 +16,10 @@ data.
   `haplo` (Haplosaurus), `vep_convert_cache` (Sereal and tabix conversion),
   and `vep-rs install` in place of `INSTALL.pl`.
 - Output matches VEP 115 line for line on a 625-configuration parity
-  matrix, plus 25 variant_recoder and 18 haplo configurations (see
-  [Testing](#testing)), and runs one to two orders of magnitude faster
-  (see [Benchmarks](#benchmarks)).
+  matrix, plus 25 variant_recoder and 19 haplo configurations (see
+  [Testing](#testing)). It runs 25 to 60 times faster on
+  chromosome-scale annotation, and 5 to 135 times faster across all the
+  benchmarks, with less memory (see [Benchmarks](#benchmarks)).
 
 ## Install
 
@@ -246,7 +247,37 @@ VEP 115 entry for entry (100.000%).
 
 ## Benchmarks
 
-BENCHMARKS_TABLE
+Measured on 2026-12-28 on a 4-CPU x86_64 Linux machine (Xeon at 2.3 GHz,
+16 GB RAM), VEP 115.2 from Bioconda against vep-rs from this repository.
+Every scenario's outputs were compared line by line.
+
+| scenario | VEP 115 | vep-rs | speed-up | VEP peak RSS | vep-rs peak RSS | identical lines |
+|---|---:|---:|---:|---:|---:|---:|
+| GFF3 + FASTA, 52,000 ClinVar chr21 variants | 5 m 00 s | 5.2 s | 58x | 1356 MiB | 736 MiB | 100.000% |
+| chr21 cache + FASTA, 52,000 variants, --everything | 12 m 26 s | 24.4 s | 31x | 1639 MiB | 892 MiB | 100.000% |
+| as above, --fork 4 | 2 m 58 s | 25.3 s | 7x | 615 MiB | 884 MiB | 100.000% |
+| chr21 cache + FASTA, 3,000 variants, --everything (start-up bound) | 49.3 s | 5.4 s | 9x | 1178 MiB | 907 MiB | 100.000% |
+| chr21 cache, 26,400 synthetic variants, tab output, --hgvs --check_existing | 5 m 52 s | 14.0 s | 25x | 2173 MiB | 949 MiB | 100.000% |
+| --database (local MySQL, yeast), 444 variants, --check_existing --hgvs | 3.2 s | 0.2 s | 17x | 146 MiB | 36 MiB | 100.000% |
+| filter_vep on the 52,000-variant --everything VCF | 56.8 s | 7.6 s | 8x | 16 MiB | 8 MiB | 100.000% |
+| variant_recoder, 1,000 yeast VCF records, all fields (local MySQL) | 28.8 s | 1.7 s | 17x | 420 MiB | 68 MiB | 100.000% |
+| haplo, SGRP chr I (982 records, 39 strains), cache + FASTA | 1.2 s | 0.2 s | 5x | 104 MiB | 13 MiB | 100.000% |
+| haplo, 100 chr21 records (every 30th of mixed21), 2 samples, cache + FASTA | 4 m 17 s | 1.9 s | 135x | 933 MiB | 164 MiB | 100.000% |
+
+Notes:
+
+- vep-rs uses every CPU by default, so `--fork 4` changes nothing for it.
+  The 52,000-variant row is the fairest comparison with VEP at its best.
+  There, VEP with four processes takes 3 minutes and vep-rs 25 seconds.
+- Peak RSS is the largest single process. VEP's `--fork` children are
+  separate processes, so its total memory with `--fork 4` is several times
+  the figure shown.
+- The full 500-record human haplo set (`hp_h21`, every sixth record of
+  `mixed21.vcf`) takes VEP's haplo about 1.5 hours and over 7 GB of memory.
+  vep-rs takes 16 seconds.
+- Both tools read the same uncompressed FASTA, so no index rebuild or
+  download is counted. `db_yeast` and `variant_recoder` query the same
+  local MySQL server.
 
 Reproduce with `scripts/benchmark.py VEP_ENV_BIN target/release/vep-rs`.
 Times are wall-clock and include start-up and cache loading. "Identical
