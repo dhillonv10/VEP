@@ -73,7 +73,8 @@ vep-rs -i input.vcf -o out.txt --database --species saccharomyces_cerevisiae
 ```
 
 FASTA may be plain or bgzipped. Missing `.fai`/`.gzi` indexes are created
-the way `samtools faidx` creates them.
+the way `samtools faidx` creates them. An index that does not fit its file
+is detected and rebuilt rather than trusted.
 
 ## Keeping data current
 
@@ -179,6 +180,13 @@ where VEP is plainly wrong, and every such case is listed here:
   Amino_acids columns show.
 - **Plain-gzip FASTA.** Perl VEP crashes on it (htslib cannot index it).
   vep-rs streams it, and reads bgzipped FASTA at random as VEP does.
+- **A `.gzi` that does not match its FASTA.** Ensembl release 116 publishes
+  a yeast `dna_index` `.gzi` made for another compression of the `.fa.gz`
+  beside it. htslib cannot read sequence through it, so Perl VEP gets `N`
+  reference bases and writes wrong HGVSc (`c.3824N>G`, `c.3824insG` for an
+  SNV). vep-rs checks every `.gzi` against the file's BGZF blocks and
+  rebuilds it when it does not fit; `vep-rs install` repairs it on
+  download.
 - **variant_recoder `--var_synonyms` with VCF or ID input of structural
   variants** dies in Perl (a method called on the wrong object). vep-rs
   gives an empty synonym list.

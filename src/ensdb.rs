@@ -1103,6 +1103,8 @@ pub fn known_latest(dir: &Path, online: bool) -> Option<u32> {
     }
     match latest_release_t(DEFAULT_FTP, 5) {
         Ok(r) => {
+            // remembered for a day, even before anything is installed in dir
+            let _ = std::fs::create_dir_all(dir);
             let _ = std::fs::write(&f, format!("{r} {}\n", now()));
             Some(r)
         }

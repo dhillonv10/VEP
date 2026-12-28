@@ -450,6 +450,11 @@ pub fn install_fasta(o: &Opts, species: &str, division: &str, release: u32, asse
             main_sum = expect.unwrap_or((0, 0));
         }
     }
+    // Ensembl has published .gzi indexes made for another compression of
+    // the file (release 116), which htslib cannot use
+    if crate::fasta::repair_gzi(&dir.join(&file))? {
+        say(o.quiet, &format!("Note: the published {file}.gzi does not match {file}; rebuilt it"));
+    }
     if let Some(mut rec) = Record::read(dir) {
         rec.fasta = Some((format!("{dbase}/{file}"), main_sum));
         rec.write(dir)?;

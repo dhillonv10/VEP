@@ -17,8 +17,8 @@ hp_y_freqs        | yeast_small   | --cache --offline --dir_cache yeast --specie
 hp_y_freqs_tr     | yeast_small   | --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae --haplotype_frequencies haplo/freqs_tr.txt
 hp_y_freqs_nohead | yeast_small   | --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae --haplotype_frequencies haplo/freqs_nohead.txt
 hp_h21            | h21           | --cache --offline --dir_cache hcache --fasta chr21.fa
-hp_h21_json       | h21           | --cache --offline --dir_cache hcache --fasta chr21.fa --json
-hp_h21_basic      | h21           | --cache --offline --dir_cache hcache --fasta chr21.fa --gencode_basic
+hp_h21_json       | h21s          | --cache --offline --dir_cache hcache --fasta chr21.fa --json
+hp_h21_basic      | h21s          | --cache --offline --dir_cache hcache --fasta chr21.fa --gencode_basic
 hp_h21_gff        | h21           | --gff chr21.sorted.gff3.gz --fasta chr21.fa
-hp_h21_gff_json   | h21           | --gff chr21.sorted.gff3.gz --fasta chr21.fa --json
+hp_h21_gff_json   | h21s          | --gff chr21.sorted.gff3.gz --fasta chr21.fa --json
 hp_none           | nohit         | --cache --offline --dir_cache yeast --species saccharomyces_cerevisiae

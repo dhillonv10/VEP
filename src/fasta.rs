@@ -30,6 +30,8 @@ pub struct Genome {
     pub keep_case: bool,
     /// sequences from elsewhere (the core database under --database)
     loader: Option<Loader>,
+    /// the .fai was found not to fit and has been rebuilt
+    reindexed: bool,
 }
 
 pub type Loader = Arc<dyn Fn(&str) -> Option<Arc<Vec<u8>>> + Send + Sync>;
@@ -44,7 +46,7 @@ fn is_gz(p: &Path) -> std::io::Result<bool> {
 impl Genome {
     pub fn open(path: &Path) -> Result<Genome, String> {
         let gz = is_gz(path).map_err(|e| format!("cannot open FASTA {}: {e}", path.display()))?;
-        let mut g = Genome { path: path.to_path_buf(), gz, bgzf: None, index: HashMap::new(), names: vec![], lens: HashMap::new(), current: None, keep_case: false, loader: None };
+        let mut g = Genome { path: path.to_path_buf(), gz, bgzf: None, index: HashMap::new(), names: vec![], lens: HashMap::new(), current: None, keep_case: false, loader: None, reindexed: false };
         if gz && is_bgzf(path) {
             g.open_bgzf()?;
         } else if gz {
@@ -62,7 +64,7 @@ impl Genome {
 
     /// A genome whose sequences come from a function.
     pub fn from_loader(names: Vec<String>, lens: HashMap<String, i64>, loader: Loader) -> Genome {
-        Genome { path: PathBuf::new(), gz: false, bgzf: None, index: HashMap::new(), names, lens, current: None, keep_case: false, loader: Some(loader) }
+        Genome { path: PathBuf::new(), gz: false, bgzf: None, index: HashMap::new(), names, lens, current: None, keep_case: false, loader: Some(loader), reindexed: false }
     }
 
     fn read_fai(&mut self, fai: &Path) -> Result<(), String> {
@@ -93,10 +95,22 @@ impl Genome {
     fn open_bgzf(&mut self) -> Result<(), String> {
         let gzi = PathBuf::from(format!("{}.gzi", self.path.display()));
         let blocks = match std::fs::read(&gzi).ok().and_then(|b| parse_gzi(&b)) {
-            Some(b) => b,
-            None => {
+            Some(b) if gzi_matches(&self.path, &b) => b,
+            stale => {
                 let b = scan_bgzf_blocks(&self.path)?;
-                let _ = std::fs::write(&gzi, gzi_bytes(&b));
+                if stale.is_some() {
+                    // htslib (and so Perl VEP) cannot read the file through
+                    // such an index; replace it where we can
+                    let saved = std::fs::write(&gzi, gzi_bytes(&b)).is_ok();
+                    eprintln!(
+                        "WARNING: {} does not match {} (made for another compression of it); {}",
+                        gzi.display(),
+                        self.path.display(),
+                        if saved { "rebuilt it" } else { "using a rebuilt index in memory" }
+                    );
+                } else {
+                    let _ = std::fs::write(&gzi, gzi_bytes(&b));
+                }
                 b
             }
         };
@@ -223,7 +237,24 @@ impl Genome {
         }
         let arc = match &self.loader {
             Some(l) => l(&real)?,
-            None => Arc::new(if self.gz && self.bgzf.is_none() { self.load_gz(&real) } else { self.load_plain(&real) }?),
+            None if self.gz && self.bgzf.is_none() => Arc::new(self.load_gz(&real)?),
+            None => match self.load_plain(&real) {
+                Some(s) => Arc::new(s),
+                None if self.reindexed => return None,
+                None => {
+                    // a .fai that does not fit the file: index it afresh
+                    self.reindexed = true;
+                    eprintln!("WARNING: {}.fai does not match {}; indexing it again in memory", self.path.display(), self.path.display());
+                    self.index.clear();
+                    self.names.clear();
+                    let f = File::open(&self.path).ok()?;
+                    let r = BufReader::with_capacity(1 << 20, f);
+                    let ok = if self.bgzf.is_some() { self.build_fai_from(BufReader::new(flate2::read::MultiGzDecoder::new(r))) } else { self.build_fai_from(r) };
+                    ok.ok()?;
+                    let real = self.resolve(name)?;
+                    Arc::new(self.load_plain(&real)?)
+                }
+            },
         };
         self.current = Some((real, arc.clone()));
         Some(arc)
@@ -233,21 +264,29 @@ impl Genome {
         let e = self.index.get(name)?;
         let mut f: Box<dyn Read> = match &self.bgzf {
             Some(blocks) => {
-                // the last block starting at or before the offset
-                let i = blocks.partition_point(|b| b.1 <= e.offset).saturating_sub(1);
+                // the last block starting at or before the byte before the
+                // sequence (its header line's newline)
+                let at = e.offset.saturating_sub(1);
+                let i = blocks.partition_point(|b| b.1 <= at).saturating_sub(1);
                 let (c, u) = blocks.get(i).copied().unwrap_or((0, 0));
                 let mut file = File::open(&self.path).ok()?;
                 file.seek(SeekFrom::Start(c)).ok()?;
                 let mut d = flate2::read::MultiGzDecoder::new(BufReader::with_capacity(1 << 20, file));
-                std::io::copy(&mut (&mut d).take(e.offset - u), &mut std::io::sink()).ok()?;
+                std::io::copy(&mut (&mut d).take(at - u), &mut std::io::sink()).ok()?;
                 Box::new(d)
             }
             None => {
                 let mut file = File::open(&self.path).ok()?;
-                file.seek(SeekFrom::Start(e.offset)).ok()?;
+                file.seek(SeekFrom::Start(e.offset.saturating_sub(1))).ok()?;
                 Box::new(file)
             }
         };
+        if e.offset > 0 {
+            let mut nl = [0u8; 1];
+            if f.read_exact(&mut nl).is_err() || nl[0] != b'\n' {
+                return None;
+            }
+        }
         let nlines = if e.line_bases == 0 { 0 } else { e.len.div_ceil(e.line_bases) };
         let mut raw = vec![0u8; (nlines * e.line_bytes).max(e.len) as usize];
         let mut got = 0;
@@ -313,6 +352,70 @@ fn parse_gzi(b: &[u8]) -> Option<Vec<(u64, u64)>> {
     Some(out)
 }
 
+/// Whether a .gzi block list fits a BGZF file. Up to 64 entries spread
+/// over the list, and the last, are checked: each must start a BGZF block
+/// whose size leads to the next entry, with the uncompressed size the
+/// offsets imply; the last block must end at the EOF block or the end.
+pub fn gzi_matches(p: &Path, blocks: &[(u64, u64)]) -> bool {
+    let Ok(mut f) = File::open(p) else { return false };
+    let Ok(len) = f.metadata().map(|m| m.len()) else { return false };
+    let mut block_at = |c: u64| -> Option<(u64, u64)> {
+        let mut h = [0u8; 18];
+        f.seek(SeekFrom::Start(c)).ok()?;
+        f.read_exact(&mut h).ok()?;
+        if h[0] != 0x1f || h[1] != 0x8b || h[3] & 4 == 0 || h[12] != b'B' || h[13] != b'C' {
+            return None;
+        }
+        let bsize = u16::from_le_bytes([h[16], h[17]]) as u64 + 1;
+        let mut t = [0u8; 4];
+        f.seek(SeekFrom::Start(c + bsize - 4)).ok()?;
+        f.read_exact(&mut t).ok()?;
+        Some((bsize, u32::from_le_bytes(t) as u64))
+    };
+    let n = blocks.len();
+    if n == 0 {
+        return false;
+    }
+    let step = n.div_ceil(64).max(1);
+    let mut idx: Vec<usize> = (0..n).step_by(step).collect();
+    if idx.last() != Some(&(n - 1)) {
+        idx.push(n - 1);
+    }
+    for i in idx {
+        let (c, u) = blocks[i];
+        let Some((bsize, isize)) = block_at(c) else { return false };
+        match blocks.get(i + 1) {
+            Some(&(c2, u2)) => {
+                if c + bsize != c2 || u + isize != u2 {
+                    return false;
+                }
+            }
+            None => {
+                if c + bsize != len && c + bsize + 28 != len {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Check a bgzip FASTA's .gzi against the file and rewrite it when it
+/// does not fit; true when it was rewritten.
+pub fn repair_gzi(p: &Path) -> Result<bool, String> {
+    if !is_bgzf(p) {
+        return Ok(false);
+    }
+    let gzi = PathBuf::from(format!("{}.gzi", p.display()));
+    let Some(b) = std::fs::read(&gzi).ok().and_then(|b| parse_gzi(&b)) else { return Ok(false) };
+    if gzi_matches(p, &b) {
+        return Ok(false);
+    }
+    let b = scan_bgzf_blocks(p)?;
+    std::fs::write(&gzi, gzi_bytes(&b)).map_err(|e| format!("{}: {e}", gzi.display()))?;
+    Ok(true)
+}
+
 fn gzi_bytes(blocks: &[(u64, u64)]) -> Vec<u8> {
     let rest = &blocks[1.min(blocks.len())..];
     let mut out = (rest.len() as u64).to_le_bytes().to_vec();
@@ -368,4 +471,46 @@ pub fn subseq(chrom: &[u8], start: i64, end: i64) -> String {
         return String::new();
     }
     String::from_utf8_lossy(&chrom[s..e]).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn stale_gzi_is_rebuilt() {
+        let d = std::env::temp_dir().join(format!("vep_rs_gzi_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("g.fa.gz");
+        let mut text = String::new();
+        for (n, len) in [("A", 150_000usize), ("B", 90_000)] {
+            text.push_str(&format!(">{n} test\n"));
+            let seq: String = (0..len).map(|i| b"ACGT"[(i * 7 + i / 13) % 4] as char).collect();
+            for l in seq.as_bytes().chunks(60) {
+                text.push_str(std::str::from_utf8(l).unwrap());
+                text.push('\n');
+            }
+        }
+        let mut w = crate::bgzf::BgzfWriter::new(std::fs::File::create(&p).unwrap());
+        w.write_all(text.as_bytes()).unwrap();
+        w.finish().unwrap();
+        let good = scan_bgzf_blocks(&p).unwrap();
+        assert!(good.len() > 3);
+        assert!(gzi_matches(&p, &good));
+        // an index of a different compression: offsets shifted
+        let bad: Vec<(u64, u64)> = good.iter().map(|&(c, u)| if c == 0 { (0, 0) } else { (c + 100, u) }).collect();
+        assert!(!gzi_matches(&p, &bad));
+        std::fs::write(format!("{}.gzi", p.display()), gzi_bytes(&bad)).unwrap();
+        let mut g = Genome::open(&p).unwrap();
+        let b = g.chrom("B").unwrap();
+        assert_eq!(b.len(), 90_000);
+        assert_eq!(&b[..8], &text.as_bytes()[text.find(">B").unwrap() + 8..][..8]);
+        assert!(!repair_gzi(&p).unwrap(), "the open rewrote the index");
+        // a .fai that does not fit is replaced in memory
+        std::fs::write(format!("{}.fai", p.display()), "A\t150000\t9\t60\t61\nB\t90000\t152510\t60\t61\n").unwrap();
+        let mut g = Genome::open(&p).unwrap();
+        assert_eq!(g.chrom("B").unwrap().as_slice(), b.as_slice());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }
